@@ -1,6 +1,6 @@
 "use server";
 
-import { revalidatePath } from "next/cache";
+import { revalidatePath, revalidateTag } from "next/cache";
 import { requireAuth } from "@/server/auth/get-session";
 import { requirePermission } from "@/server/auth/permissions";
 import { prisma } from "@/server/prisma/client";
@@ -65,7 +65,8 @@ export async function actionCreateProperty(
     after: data as unknown as Prisma.InputJsonValue,
   });
 
-  revalidatePath("/plazas");
+  revalidatePath("/plazas", "layout");
+  revalidateTag(`kpi-${tenantId}`);
   revalidatePath("/inmuebles");
   return property;
 }
@@ -102,7 +103,8 @@ export async function actionUpdateProperty(
     after: data as unknown as Prisma.InputJsonValue,
   });
 
-  revalidatePath("/plazas");
+  revalidatePath("/plazas", "layout");
+  revalidateTag(`kpi-${tenantId}`);
   revalidatePath("/inmuebles");
   revalidatePath(`/properties/${id}`);
   return updated;
@@ -122,7 +124,8 @@ export async function actionDeleteProperty(id: string): Promise<void> {
 
   await logAudit(tenantId, dbUser.id, "DELETE", id, { soft: true });
 
-  revalidatePath("/plazas");
+  revalidatePath("/plazas", "layout");
+  revalidateTag(`kpi-${tenantId}`);
   revalidatePath("/inmuebles");
   revalidatePath(`/properties/${id}`);
 }

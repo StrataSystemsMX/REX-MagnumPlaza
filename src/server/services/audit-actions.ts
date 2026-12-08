@@ -1,6 +1,6 @@
 "use server";
 
-import { revalidatePath } from "next/cache";
+import { revalidatePath, revalidateTag } from "next/cache";
 import { requireAuth } from "@/server/auth/get-session";
 import { requireAuditRestore } from "@/server/auth/permissions";
 import { prisma } from "@/server/prisma/client";
@@ -189,5 +189,10 @@ export async function actionUndoChange(auditLogId: string): Promise<void> {
   });
 
   for (const p of REVALIDATE_PATHS[log.entityType] ?? []) revalidatePath(p);
+  if (log.entityType in REVALIDATE_PATHS) {
+    // La ficha de cada inmueble (/plazas/[id]) y los KPIs dependen de estas entidades.
+    revalidatePath("/plazas", "layout");
+    revalidateTag(`kpi-${tenantId}`);
+  }
   revalidatePath("/historial");
 }

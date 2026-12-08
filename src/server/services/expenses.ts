@@ -1,6 +1,6 @@
 "use server";
 
-import { revalidatePath } from "next/cache";
+import { revalidatePath, revalidateTag } from "next/cache";
 import { Prisma } from "@/generated/prisma/client";
 import { requireAuth } from "@/server/auth/get-session";
 import { requirePermission } from "@/server/auth/permissions";
@@ -93,6 +93,8 @@ export async function actionSetExpenseCategoryActive(
   });
 
   revalidatePath("/egresos");
+  revalidatePath("/plazas", "layout");
+  revalidateTag(`kpi-${tenantId}`);
 }
 
 export async function actionCreateExpense(
@@ -133,6 +135,8 @@ export async function actionCreateExpense(
   });
 
   revalidatePath("/egresos");
+  revalidatePath("/plazas", "layout");
+  revalidateTag(`kpi-${tenantId}`);
   return created;
 }
 
@@ -176,6 +180,8 @@ export async function actionUpdateExpense(
   });
 
   revalidatePath("/egresos");
+  revalidatePath("/plazas", "layout");
+  revalidateTag(`kpi-${tenantId}`);
 }
 
 export async function actionRegisterExpense(
@@ -221,6 +227,8 @@ export async function actionRegisterExpense(
   });
 
   revalidatePath("/egresos");
+  revalidatePath("/plazas", "layout");
+  revalidateTag(`kpi-${tenantId}`);
 }
 
 export async function actionUnmarkExpensePaid(
@@ -244,6 +252,8 @@ export async function actionUnmarkExpensePaid(
   });
 
   revalidatePath("/egresos");
+  revalidatePath("/plazas", "layout");
+  revalidateTag(`kpi-${tenantId}`);
 }
 
 /**
@@ -283,6 +293,8 @@ export async function actionToggleExpenseNotRequired(
   });
 
   revalidatePath("/egresos");
+  revalidatePath("/plazas", "layout");
+  revalidateTag(`kpi-${tenantId}`);
 }
 
 export async function actionDeleteExpense(
@@ -303,4 +315,6 @@ export async function actionDeleteExpense(
   await logAudit(tenantId, dbUser.id, "DELETE", id);
 
   revalidatePath("/egresos");
+  revalidatePath("/plazas", "layout");
+  revalidateTag(`kpi-${tenantId}`);
 }
