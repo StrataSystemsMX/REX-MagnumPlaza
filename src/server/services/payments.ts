@@ -281,6 +281,7 @@ export async function actionRegisterPayment(
   }
 
   revalidatePath("/collections");
+  revalidatePath("/plazas", "layout");
   revalidatePath("/ingresos");
   revalidateTag(`kpi-${tenantId}`);
 
@@ -361,6 +362,7 @@ export async function actionRegisterBulkPayment(input: BulkPaymentInput): Promis
   }
 
   revalidatePath("/collections");
+  revalidatePath("/plazas", "layout");
   revalidateTag(`kpi-${tenantId}`);
   return { payments: result.payments, rentsUpdated: result.payments.length };
 }
@@ -398,6 +400,7 @@ export async function actionDeletePayment(id: string): Promise<void> {
   });
 
   revalidatePath("/collections");
+  revalidatePath("/plazas", "layout");
   revalidateTag(`kpi-${tenantId}`);
 }
 
@@ -455,6 +458,7 @@ export async function actionEditPayment(
   } as unknown as Prisma.InputJsonValue);
 
   revalidatePath("/collections");
+  revalidatePath("/plazas", "layout");
   revalidateTag(`kpi-${tenantId}`);
   return updated;
 }
@@ -637,6 +641,7 @@ export async function actionWaiveRents(input: WaiveRentsInput): Promise<{
 
   revalidatePath("/ingresos");
   revalidatePath("/collections");
+  revalidatePath("/plazas", "layout");
   for (const cid of contractIds) {
     revalidatePath(`/contracts/${cid}`);
   }

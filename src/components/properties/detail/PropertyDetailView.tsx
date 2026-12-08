@@ -1,0 +1,619 @@
+"use client";
+
+import {
+  AlertTriangle,
+  ArrowLeft,
+  Building2,
+  Camera,
+  FileDown,
+  Info,
+  MapPin,
+  Pencil,
+  Trash2,
+} from "lucide-react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useEffect, useState, useTransition, type ReactNode } from "react";
+import { toast } from "sonner";
+import { DependentsWarning } from "@/components/historial/DangerConfirmDialog";
+import { PropertyForm } from "@/components/forms/PropertyForm";
+import { PropertyPhotoGallery } from "@/components/properties/PropertyPhotoGallery";
+import {
+  PropertyContractsTab,
+  PropertyUnitsTab,
+} from "@/components/properties/detail/PropertyLeasingTabs";
+import {
+  PropertyCollectionsTab,
+  PropertyExpensesTab,
+  PropertyPredialTab,
+} from "@/components/properties/detail/PropertyFinanceTabs";
+import {
+  PropertyInsuranceDocsTab,
+  PropertyMaintenanceTab,
+} from "@/components/properties/detail/PropertyOpsTabs";
+import {
+  PROPERTY_DETAIL_TABS,
+  type PropertyDetailTab,
+} from "@/components/properties/detail/property-detail-tabs";
+import { YearNavigator } from "@/components/shared/yearly-matrix/YearlyMatrixParts";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import type { CadastralListItem, CadastralPropertyOption } from "@/server/services/cadastral-queries";
+import type {
+  ExpenseCategoryOption,
+  ExpenseListItem,
+  ExpensePropertyOption,
+} from "@/server/services/expenses-queries";
+import type { MaintenanceRow, PropertyForMaintenance } from "@/server/services/maintenances-queries";
+import { actionCountSubjectDependents } from "@/server/services/audit-actions";
+import type { DependentCounts } from "@/server/services/audit-undo";
+import { actionDeleteProperty } from "@/server/services/properties";
+import type { LegalEntityOption } from "@/server/services/properties-queries";
+import type { PropertyAlert, PropertyDetail } from "@/server/services/property-detail-queries";
+import { formatMXN } from "@/shared/format-currency";
+import { formatMonthShort } from "@/shared/format-date";
+import { propertyStatusLabel, propertyTypeLabel } from "@/shared/i18n/enums";
+import { cn } from "@/shared/utils";
+
+export interface PropertyDetailPerms {
+  editProperty: boolean;
+  deleteProperty: boolean;
+  createUnit: boolean;
+  createContract: boolean;
+  updateContract: boolean;
+  registerPayment: boolean;
+  createCadastral: boolean;
+  updateCadastral: boolean;
+  createExpense: boolean;
+  updateExpense: boolean;
+  createMaintenance: boolean;
+  updateMaintenance: boolean;
+}
+
+interface Props {
+  detail: PropertyDetail;
+  years: ReadonlyArray<number>;
+  initialTab: PropertyDetailTab;
+  back: { href: string; label: string };
+  /** KpiGrid renderizado en el servidor (sus íconos no cruzan al cliente). */
+  kpiSlot: ReactNode;
+  perms: PropertyDetailPerms;
+  canDownloadPdf: boolean;
+  legalEntities: ReadonlyArray<LegalEntityOption>;
+  cadastral: ReadonlyArray<CadastralListItem>;
+  cadastralProperties: ReadonlyArray<CadastralPropertyOption>;
+  expenses: ReadonlyArray<ExpenseListItem>;
+  expenseCategories: ReadonlyArray<ExpenseCategoryOption>;
+  expenseProperties: ReadonlyArray<ExpensePropertyOption>;
+  maintenances: ReadonlyArray<MaintenanceRow>;
+  maintenanceProperties: ReadonlyArray<PropertyForMaintenance>;
+}
+
+export function PropertyDetailView(props: Props) {
+  const { detail, years, initialTab, back, kpiSlot, perms, canDownloadPdf } = props;
+  const { property, summary, year } = detail;
+  const router = useRouter();
+  const [tab, setTab] = useState<PropertyDetailTab>(initialTab);
+  const [editOpen, setEditOpen] = useState(false);
+  const [photosOpen, setPhotosOpen] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleteDeps, setDeleteDeps] = useState<DependentCounts | null>(null);
+  const [deleting, startDelete] = useTransition();
+
+  // Al abrir la confirmación, cuenta locales/contratos/pagos para el aviso.
+  useEffect(() => {
+    if (!deleteOpen) return;
+    let active = true;
+    actionCountSubjectDependents("Property", property.id)
+      .then((d) => {
+        if (active) setDeleteDeps(d);
+      })
+      .catch(() => {
+        if (active) setDeleteDeps(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [deleteOpen, property.id]);
+
+  function confirmDelete() {
+    startDelete(async () => {
+      try {
+        await actionDeleteProperty(property.id);
+        toast.success(`${property.isPlaza ? "Plaza" : "Inmueble"} "${property.name}" eliminado.`);
+        router.push(property.isPlaza ? "/plazas" : "/plazas?tab=inmuebles");
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : "Error al eliminar.");
+      }
+    });
+  }
+
+  function changeTab(next: PropertyDetailTab) {
+    setTab(next);
+    // Keep the tab in the URL so refresh/back keep the user where they were.
+    const url = new URL(window.location.href);
+    url.searchParams.set("tab", next);
+    window.history.replaceState(null, "", url.toString());
+  }
+
+  const occupancyPct =
+    summary.totalUnits > 0 ? Math.round((summary.occupiedUnits / summary.totalUnits) * 100) : 0;
+
+  return (
+    <div className="space-y-6">
+      {/* ---------------------------------------------------------------- */}
+      <header className="space-y-3">
+        <Button variant="ghost" size="sm" render={<Link href={back.href} />}>
+          <ArrowLeft className="size-4" />
+          {back.label}
+        </Button>
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="flex min-w-0 items-start gap-4">
+            {property.coverPhotoUrl ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={property.coverPhotoUrl}
+                alt={property.name}
+                className="size-16 shrink-0 rounded-lg object-cover"
+              />
+            ) : (
+              <div className="flex size-16 shrink-0 items-center justify-center rounded-lg bg-muted">
+                <Building2 className="size-7 text-muted-foreground" />
+              </div>
+            )}
+            <div className="min-w-0 space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 className="text-2xl font-semibold tracking-tight">{property.name}</h1>
+                <Badge variant="outline">{propertyTypeLabel(property.type)}</Badge>
+                <Badge variant={property.status === "BLOQUEADO" ? "destructive" : "secondary"}>
+                  {propertyStatusLabel(property.status)}
+                </Badge>
+              </div>
+              {property.address ? (
+                <p className="flex items-center gap-1 text-sm text-muted-foreground">
+                  <MapPin className="size-3.5" />
+                  {property.address}
+                </p>
+              ) : null}
+              <p className="text-xs text-muted-foreground">
+                Dueña: <span className="font-medium text-foreground">{property.ownerEntity.code}</span>
+                {" · "}Administra:{" "}
+                <span className="font-medium text-foreground">{property.managerEntity.code}</span>
+                {property.cadastralKey ? <> · Clave catastral {property.cadastralKey}</> : null}
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <YearNavigator year={year} availableYears={years} />
+            {canDownloadPdf ? (
+              <Button
+                variant="outline"
+                size="sm"
+                render={<a href={`/api/reportes/inmueble/${property.id}/pdf?year=${year}`} />}
+              >
+                <FileDown className="size-4" />
+                PDF
+              </Button>
+            ) : null}
+            <Button variant="outline" size="sm" onClick={() => setPhotosOpen(true)}>
+              <Camera className="size-4" />
+              Fotos
+            </Button>
+            {perms.editProperty ? (
+              <Button size="sm" onClick={() => setEditOpen(true)}>
+                <Pencil className="size-4" />
+                Editar
+              </Button>
+            ) : null}
+          </div>
+        </div>
+      </header>
+
+      {/* ---------------------------------------------------------------- */}
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
+        <Stat
+          label="Ocupación"
+          value={`${summary.occupiedUnits}/${summary.totalUnits}`}
+          sub={`${occupancyPct}% rentado`}
+        />
+        <Stat label="Renta contratada" value={formatMXN(summary.contractedMonthly)} sub="mensual vigente" />
+        <Stat label={`Cobrado ${year}`} value={formatMXN(summary.yearIncome)} sub="pagos recibidos" />
+        <Stat
+          label="Adeudo vencido"
+          value={formatMXN(summary.overdueTotal)}
+          sub={summary.overdueTotal > 0 ? "por cobrar" : "al corriente"}
+          tone={summary.overdueTotal > 0 ? "danger" : "success"}
+        />
+        <Stat
+          label={`Egresos ${year}`}
+          value={formatMXN(summary.yearExpenses + summary.yearPredial)}
+          sub={`incluye predial ${formatMXN(summary.yearPredial)}`}
+        />
+        <Stat
+          label={`Neto ${year}`}
+          value={formatMXN(summary.yearNet)}
+          sub="cobrado − egresos"
+          tone={summary.yearNet < 0 ? "danger" : "default"}
+        />
+      </div>
+
+      {/* ---------------------------------------------------------------- */}
+      <Tabs value={tab} onValueChange={(v) => changeTab(v as PropertyDetailTab)}>
+        <div className="overflow-x-auto pb-1">
+          <TabsList variant="line">
+            {PROPERTY_DETAIL_TABS.map((t) => (
+              <TabsTrigger key={t.value} value={t.value}>
+                {t.label}
+                {t.value === "locales" ? <Count n={summary.totalUnits} /> : null}
+                {t.value === "contratos" ? <Count n={detail.contracts.length} /> : null}
+                {t.value === "cobranza" && detail.overdueRents.length > 0 ? (
+                  <Count n={detail.overdueRents.length} danger />
+                ) : null}
+              </TabsTrigger>
+            ))}
+          </TabsList>
+        </div>
+
+        <TabsContent value="resumen" className="space-y-6 pt-2">
+          <AlertsCard alerts={detail.alerts} onGoToTab={changeTab} />
+          <section className="space-y-3">
+            <h2 className="text-sm font-semibold text-muted-foreground">
+              Indicadores clave · {year}
+            </h2>
+            {kpiSlot}
+          </section>
+          <MonthlyTable detail={detail} />
+        </TabsContent>
+
+        <TabsContent value="locales" className="pt-2">
+          <PropertyUnitsTab detail={detail} perms={perms} />
+        </TabsContent>
+
+        <TabsContent value="contratos" className="pt-2">
+          <PropertyContractsTab detail={detail} perms={perms} />
+        </TabsContent>
+
+        <TabsContent value="cobranza" className="pt-2">
+          <PropertyCollectionsTab detail={detail} perms={perms} />
+        </TabsContent>
+
+        <TabsContent value="predial" className="pt-2">
+          <PropertyPredialTab
+            detail={detail}
+            perms={perms}
+            cadastral={props.cadastral}
+            cadastralProperties={props.cadastralProperties}
+            legalEntities={props.legalEntities}
+          />
+        </TabsContent>
+
+        <TabsContent value="egresos" className="pt-2">
+          <PropertyExpensesTab
+            detail={detail}
+            perms={perms}
+            expenses={props.expenses}
+            categories={props.expenseCategories}
+            properties={props.expenseProperties}
+            legalEntities={props.legalEntities}
+          />
+        </TabsContent>
+
+        <TabsContent value="mantenimiento" className="pt-2">
+          <PropertyMaintenanceTab
+            detail={detail}
+            perms={perms}
+            maintenances={props.maintenances}
+            properties={props.maintenanceProperties}
+          />
+        </TabsContent>
+
+        <TabsContent value="seguro" className="pt-2">
+          <PropertyInsuranceDocsTab
+            detail={detail}
+            perms={perms}
+            onEditProperty={() => setEditOpen(true)}
+          />
+        </TabsContent>
+      </Tabs>
+
+      {/* ---------------------------------------------------------------- */}
+      <Dialog open={editOpen} onOpenChange={setEditOpen}>
+        <DialogContent className="max-w-xl">
+          <DialogHeader>
+            <DialogTitle>Editar {property.isPlaza ? "plaza" : "inmueble"}</DialogTitle>
+            <DialogDescription>
+              Datos generales, razones sociales y seguro de {property.name}.
+            </DialogDescription>
+          </DialogHeader>
+          <PropertyForm
+            legalEntities={props.legalEntities}
+            lockedType={property.isPlaza ? "PLAZA_COMERCIAL" : undefined}
+            excludedTypes={property.isPlaza ? undefined : ["PLAZA_COMERCIAL"]}
+            initial={{
+              id: property.id,
+              name: property.name,
+              type: property.type,
+              status: property.status,
+              address: property.address ?? "",
+              ownerEntityId: property.ownerEntity.id,
+              managerEntityId: property.managerEntity.id,
+              cadastralKey: property.cadastralKey,
+              latitude: property.latitude,
+              longitude: property.longitude,
+              totalArea: property.totalArea,
+              notes: property.notes,
+              insuranceProvider: property.insuranceProvider,
+              insurancePolicyNumber: property.insurancePolicyNumber,
+              insuranceExpiresAt: property.insuranceExpiresAt,
+            }}
+            submitLabel="Guardar cambios"
+            onSuccess={() => {
+              setEditOpen(false);
+              router.refresh();
+            }}
+            secondaryAction={
+              perms.deleteProperty ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => {
+                    setEditOpen(false);
+                    setDeleteDeps(null);
+                    setDeleteOpen(true);
+                  }}
+                  className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                >
+                  <Trash2 className="size-4" />
+                  Eliminar
+                </Button>
+              ) : undefined
+            }
+          />
+        </DialogContent>
+      </Dialog>
+
+      <AlertDialog open={deleteOpen} onOpenChange={(o) => !deleting && setDeleteOpen(o)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              ¿Eliminar {property.isPlaza ? "plaza" : "inmueble"}?
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              Se marcará como inactivo &quot;{property.name}&quot;. Sus locales, contratos y pagos
+              históricos se conservan; podrás restaurarlo desde el historial.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          {deleteDeps ? <DependentsWarning dependents={deleteDeps} /> : null}
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={deleting}>Cancelar</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={(e) => {
+                e.preventDefault();
+                confirmDelete();
+              }}
+              disabled={deleting}
+            >
+              {deleting ? "Eliminando..." : "Eliminar"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <Dialog open={photosOpen} onOpenChange={setPhotosOpen}>
+        <DialogContent className="max-w-3xl">
+          <DialogHeader>
+            <DialogTitle>Fotos de {property.name}</DialogTitle>
+          </DialogHeader>
+          <PropertyPhotoGallery
+            propertyId={property.id}
+            photos={property.photos}
+            canEdit={perms.editProperty}
+            isPlaza={property.isPlaza}
+          />
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}
+
+// ============================================================================
+
+function Count({ n, danger = false }: { n: number; danger?: boolean }) {
+  return (
+    <span
+      className={cn(
+        "ml-1.5 rounded-full px-1.5 text-[11px] tabular-nums",
+        danger ? "bg-destructive/15 text-destructive" : "bg-muted text-muted-foreground",
+      )}
+    >
+      {n}
+    </span>
+  );
+}
+
+function Stat({
+  label,
+  value,
+  sub,
+  tone = "default",
+}: {
+  label: string;
+  value: string;
+  sub: string;
+  tone?: "default" | "success" | "danger";
+}) {
+  return (
+    <Card size="sm">
+      <CardContent className="space-y-1">
+        <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+          {label}
+        </p>
+        <p
+          className={cn(
+            "text-lg font-semibold tabular-nums",
+            tone === "danger" && "text-destructive",
+            tone === "success" && "text-emerald-600 dark:text-emerald-400",
+          )}
+        >
+          {value}
+        </p>
+        <p className="text-xs text-muted-foreground">{sub}</p>
+      </CardContent>
+    </Card>
+  );
+}
+
+function AlertsCard({
+  alerts,
+  onGoToTab,
+}: {
+  alerts: ReadonlyArray<PropertyAlert>;
+  onGoToTab: (tab: PropertyDetailTab) => void;
+}) {
+  if (alerts.length === 0) {
+    return (
+      <Card size="sm">
+        <CardContent className="flex items-center gap-2 text-sm text-muted-foreground">
+          <Info className="size-4" />
+          Sin pendientes: cobranza al corriente, contratos vigentes y seguro en orden.
+        </CardContent>
+      </Card>
+    );
+  }
+  return (
+    <Card size="sm">
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2 text-sm">
+          <AlertTriangle className="size-4 text-amber-500" />
+          Pendientes ({alerts.length})
+        </CardTitle>
+      </CardHeader>
+      <CardContent className="divide-y">
+        {alerts.map((a, i) => {
+          const body = (
+            <div className="flex items-start gap-3 py-2">
+              <span
+                className={cn(
+                  "mt-1.5 size-2 shrink-0 rounded-full",
+                  a.tone === "danger" && "bg-destructive",
+                  a.tone === "warning" && "bg-amber-500",
+                  a.tone === "info" && "bg-sky-500",
+                )}
+              />
+              <div className="min-w-0">
+                <p className="text-sm font-medium">{a.title}</p>
+                <p className="text-xs text-muted-foreground">{a.detail}</p>
+              </div>
+            </div>
+          );
+          if (a.href) {
+            return (
+              <Link key={i} href={a.href} className="block rounded hover:bg-muted/50">
+                {body}
+              </Link>
+            );
+          }
+          if (a.tab) {
+            const target = a.tab as PropertyDetailTab;
+            return (
+              <button
+                key={i}
+                type="button"
+                onClick={() => onGoToTab(target)}
+                className="block w-full rounded text-left hover:bg-muted/50"
+              >
+                {body}
+              </button>
+            );
+          }
+          return <div key={i}>{body}</div>;
+        })}
+      </CardContent>
+    </Card>
+  );
+}
+
+function MonthlyTable({ detail }: { detail: PropertyDetail }) {
+  const { months, summary, year } = detail;
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="text-sm">Flujo por mes · {year}</CardTitle>
+      </CardHeader>
+      <CardContent className="p-0">
+        <div className="overflow-x-auto">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Mes</TableHead>
+                <TableHead className="text-right">Cobrado</TableHead>
+                <TableHead className="text-right">Egresos</TableHead>
+                <TableHead className="text-right">Predial</TableHead>
+                <TableHead className="text-right">Neto</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {months.map((m) => {
+                const net = m.income - m.expenses - m.predial;
+                return (
+                  <TableRow key={m.month}>
+                    <TableCell className="capitalize">
+                      {formatMonthShort(new Date(Date.UTC(year, m.month, 1)))}
+                    </TableCell>
+                    <MoneyCell value={m.income} />
+                    <MoneyCell value={m.expenses} />
+                    <MoneyCell value={m.predial} />
+                    <MoneyCell value={net} strong />
+                  </TableRow>
+                );
+              })}
+              <TableRow className="bg-muted/40 font-semibold">
+                <TableCell>Total</TableCell>
+                <MoneyCell value={summary.yearIncome} />
+                <MoneyCell value={summary.yearExpenses} />
+                <MoneyCell value={summary.yearPredial} />
+                <MoneyCell value={summary.yearNet} strong />
+              </TableRow>
+            </TableBody>
+          </Table>
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+export function MoneyCell({ value, strong = false }: { value: number; strong?: boolean }) {
+  return (
+    <TableCell
+      className={cn(
+        "text-right tabular-nums",
+        value === 0 && "text-muted-foreground",
+        strong && "font-medium",
+        value < 0 && "text-destructive",
+      )}
+    >
+      {value === 0 ? "—" : formatMXN(value)}
+    </TableCell>
+  );
+}

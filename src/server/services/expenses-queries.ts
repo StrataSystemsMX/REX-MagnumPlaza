@@ -7,6 +7,8 @@ export interface ExpenseListFilters {
   month?: number; // 1-12, opcional
   legalEntityId?: string;
   categoryId?: string;
+  /** Solo egresos ligados a este inmueble (de cualquier razón social). */
+  propertyId?: string;
 }
 
 /**
@@ -16,7 +18,9 @@ export interface ExpenseListFilters {
  */
 export async function getExpenses(filters: ExpenseListFilters = {}) {
   const { tenantId } = await requireAuth();
-  const activeLegalEntityId = await getActiveLegalEntityId();
+  // Con inmueble no se aplica el filtro global de razón social: el detalle del
+  // inmueble muestra todo lo que se gastó en él, lo pague quien lo pague.
+  const activeLegalEntityId = filters.propertyId ? null : await getActiveLegalEntityId();
   const legalEntityId = filters.legalEntityId ?? activeLegalEntityId ?? undefined;
 
   const dateFilter = buildDateFilter(filters.year, filters.month);
@@ -30,6 +34,7 @@ export async function getExpenses(filters: ExpenseListFilters = {}) {
       category: { type: { not: "PAYROLL" } },
       ...(legalEntityId ? { legalEntityId } : {}),
       ...(filters.categoryId ? { categoryId: filters.categoryId } : {}),
+      ...(filters.propertyId ? { propertyId: filters.propertyId } : {}),
       ...(dateFilter ? { expenseDate: dateFilter } : {}),
     },
     orderBy: [{ expenseDate: "desc" }, { createdAt: "desc" }],

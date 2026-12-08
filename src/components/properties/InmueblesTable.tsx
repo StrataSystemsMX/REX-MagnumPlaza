@@ -55,19 +55,20 @@ export function InmueblesTable({
   const [view, setView] = usePropertiesViewMode(initialView);
   const [, startDetailTransition] = useTransition();
 
-  // El detalle (y editar/fotos/eliminar) viven en /properties/[unitId] — si
-  // el inmueble aún no tiene una unit (nunca se le asignó contrato), se crea
-  // sobre la marcha, igual que ya hace "Asignar contrato".
+  // El detalle (contratos, cobranza, predial, egresos, editar/fotos/eliminar)
+  // vive en /plazas/[id], igual que el de las plazas. Si el inmueble aún no
+  // tiene su unit (nunca se le asignó contrato) se crea antes, para que la
+  // ficha pueda ofrecer "Rentar".
   function handleDetail(p: PropertyListItem) {
     const snap = inmuebleSnapshot(p);
     if (snap.unitId) {
-      router.push(`/properties/${snap.unitId}`);
+      router.push(`/plazas/${p.id}`);
       return;
     }
     startDetailTransition(async () => {
       try {
-        const unitId = await actionEnsureInmuebleUnit(p.id);
-        router.push(`/properties/${unitId}`);
+        await actionEnsureInmuebleUnit(p.id);
+        router.push(`/plazas/${p.id}`);
       } catch (e) {
         toast.error(e instanceof Error ? e.message : "Error al abrir el detalle.");
       }
