@@ -5,6 +5,7 @@ import {
   getActiveLegalEntityId,
   legalEntityPropertyFilter,
 } from "@/server/auth/active-legal-entity";
+import { SIGNED_CONTRACT_STATUSES } from "@/shared/constants/contract-statuses";
 
 // ─── Types for the operational table view ────────────────────────────────────
 
@@ -83,10 +84,21 @@ export async function getRentasTableData(period: Date): Promise<RentasTableData>
   const propertyFilter = legalEntityPropertyFilter(activeLegalEntityId);
 
   const periodStart = periodStartUTC(period);
+  const periodEnd = new Date(
+    Date.UTC(periodStart.getUTCFullYear(), periodStart.getUTCMonth() + 1, 1),
+  );
 
   const [contracts, debtByContract] = await Promise.all([
     prisma.contract.findMany({
-      where: { tenantId, status: "ACTIVE", unit: { property: propertyFilter } },
+      // Contratos que cubren el mes (incluye vencidos/terminados en meses
+      // pasados, para que el historial no se pierda al vencer).
+      where: {
+        tenantId,
+        status: { in: SIGNED_CONTRACT_STATUSES },
+        startDate: { lt: periodEnd },
+        endDate: { gte: periodStart },
+        unit: { property: propertyFilter },
+      },
       select: {
         id: true,
         monthlyAmount: true,

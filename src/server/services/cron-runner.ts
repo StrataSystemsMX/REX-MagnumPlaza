@@ -1,5 +1,9 @@
 import { revalidateTag } from "next/cache";
 import { prismaUnsafe } from "@/server/prisma/client";
+import {
+  expireEndedContracts,
+  syncAllUnitStatuses,
+} from "@/server/services/contract-lifecycle";
 import { recordMorosityDailySnapshot } from "@/server/services/morosity-snapshot";
 import { sendContractExpiringNotices } from "@/server/services/notifications";
 import { generateMonthlyRents } from "@/server/services/rent-generation";
@@ -13,6 +17,9 @@ export interface CronRunSummary {
   overdueTransitions: number;
   byNewStatus: Partial<Record<RentStatus, number>>;
   contractExpiringSent: number;
+  contractsExpired: number;
+  contractsPendingRenewal: number;
+  unitsSynced: number;
   snapshotDate: string | null;
   runAt: string;
 }
@@ -35,10 +42,23 @@ export async function runDailyMorosityCron(
   let rentsUpdated = 0;
   let overdueTransitions = 0;
   let contractExpiringSent = 0;
+  let contractsExpired = 0;
+  let contractsPendingRenewal = 0;
+  let unitsSynced = 0;
   const byNewStatus: Partial<Record<RentStatus, number>> = {};
   let snapshotDate: Date | null = null;
 
   for (const t of tenants) {
+    // Vence los contratos cuya fecha fin ya pasó y libera sus locales (o los
+    // deja pendientes de renovación). Luego corrige cualquier local o inmueble
+    // con estado desfasado de sus contratos. Va primero para que la ocupación
+    // y los KPIs del día salgan con el estado correcto.
+    const exp = await expireEndedContracts(t.id, { now });
+    contractsExpired += exp.expired;
+    contractsPendingRenewal += exp.pendingRenewal;
+    const sync = await syncAllUnitStatuses(t.id);
+    unitsSynced += sync.unitsUpdated;
+
     // Materializa rentas faltantes ANTES de evaluar morosidad, para cubrir
     // contratos extendidos o activados sin generación inicial. Idempotente
     // por el unique [contractId, period].
@@ -54,8 +74,8 @@ export async function runDailyMorosityCron(
     // Aviso de contratos por vencer (30 días, sin autoRenew, un aviso por
     // contrato). Best-effort: un fallo aquí no debe tumbar el resto del cron.
     try {
-      const exp = await sendContractExpiringNotices(t.id, { now });
-      contractExpiringSent += exp.sent;
+      const notices = await sendContractExpiringNotices(t.id, { now });
+      contractExpiringSent += notices.sent;
     } catch (err) {
       console.error("[cron] contract-expiring sweep failed", { tenantId: t.id, err });
     }
@@ -72,6 +92,9 @@ export async function runDailyMorosityCron(
     overdueTransitions,
     byNewStatus,
     contractExpiringSent,
+    contractsExpired,
+    contractsPendingRenewal,
+    unitsSynced,
     snapshotDate: snapshotDate ? snapshotDate.toISOString().slice(0, 10) : null,
     runAt: now.toISOString(),
   };

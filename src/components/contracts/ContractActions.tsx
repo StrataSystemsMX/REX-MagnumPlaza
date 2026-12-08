@@ -2,7 +2,7 @@
 
 import { CheckCircle2, Pencil, RotateCcw, XCircle } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useState, useTransition } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
 import { toast } from "sonner";
 import {
   AlertDialog,
@@ -65,6 +65,8 @@ interface ContractActionsProps {
   endDate: Date;
   monthlyAmount: string; // Decimal serializado
   editInitial: ContractEditInitial;
+  /** Abre el diálogo de renovación al montar (enlace "Renovar" desde el inmueble). */
+  autoOpenRenew?: boolean;
 }
 
 export function ContractActions({
@@ -73,6 +75,7 @@ export function ContractActions({
   endDate,
   monthlyAmount,
   editInitial,
+  autoOpenRenew = false,
 }: ContractActionsProps) {
   const router = useRouter();
   const [activating, startActivate] = useTransition();
@@ -220,13 +223,37 @@ export function ContractActions({
     });
   }
 
+  function openRenew() {
+    // Default: inicio = día siguiente al fin del actual; fin = +1 año.
+    const start = new Date(endDate);
+    start.setUTCDate(start.getUTCDate() + 1);
+    const end = new Date(start);
+    end.setUTCFullYear(end.getUTCFullYear() + 1);
+    setRenewStartDate(start.toISOString().slice(0, 10));
+    setRenewEndDate(end.toISOString().slice(0, 10));
+    setRenewOpen(true);
+  }
+
   const canActivate = status === "DRAFT";
-  const canRenew = status === "ACTIVE" || status === "PENDING_RENEWAL";
+  // Un contrato vencido también se puede renovar (política CRT 2026-12-06).
+  const canRenew =
+    status === "ACTIVE" || status === "PENDING_RENEWAL" || status === "EXPIRED";
   const canTerminate =
     status === "ACTIVE" || status === "DRAFT" || status === "PENDING_RENEWAL";
   // Solo tiene sentido editar mientras el contrato sigue vigente o en borrador.
   const canEdit =
     status === "DRAFT" || status === "ACTIVE" || status === "PENDING_RENEWAL";
+
+  // Enlace "Renovar" desde el detalle del inmueble: abre el diálogo una vez.
+  const autoOpened = useRef(false);
+  useEffect(() => {
+    if (autoOpenRenew && canRenew && !autoOpened.current) {
+      autoOpened.current = true;
+      openRenew();
+    }
+    // openRenew depende solo de endDate; basta con correr al montar.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoOpenRenew, canRenew]);
 
   return (
     <div className="flex flex-wrap gap-2">
@@ -243,20 +270,7 @@ export function ContractActions({
         </Button>
       ) : null}
       {canRenew ? (
-        <Button
-          variant="secondary"
-          onClick={() => {
-            // Default: inicio = día siguiente al fin del actual; fin = +1 año.
-            const start = new Date(endDate);
-            start.setUTCDate(start.getUTCDate() + 1);
-            const end = new Date(start);
-            end.setUTCFullYear(end.getUTCFullYear() + 1);
-            setRenewStartDate(start.toISOString().slice(0, 10));
-            setRenewEndDate(end.toISOString().slice(0, 10));
-            setRenewOpen(true);
-          }}
-          disabled={renewing}
-        >
+        <Button variant="secondary" onClick={openRenew} disabled={renewing}>
           <RotateCcw className="size-4" />
           Renovar
         </Button>

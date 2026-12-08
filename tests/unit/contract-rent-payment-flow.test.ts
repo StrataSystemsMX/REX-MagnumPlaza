@@ -15,6 +15,11 @@ const mockRequirePermission = vi.fn();
 const mockRevalidatePath = vi.fn();
 const mockGenerateRents = vi.fn();
 const mockSendPaymentConfirmation = vi.fn();
+// El estado del local (RENTADA/APARTADA/DISPONIBLE) lo deriva contract-lifecycle,
+// que tiene sus propias pruebas; aquí solo verificamos que se invoque.
+const mockSyncUnitStatus = vi.fn();
+const mockExpireEnded = vi.fn();
+const mockAssertNoOverlap = vi.fn();
 
 const contractMock = {
   create: vi.fn(),
@@ -62,6 +67,11 @@ vi.mock("@/server/auth/permissions", async () => {
 vi.mock("@/server/services/rent-generation", () => ({
   generateRentsForContract: (...args: unknown[]) => mockGenerateRents(...args),
 }));
+vi.mock("@/server/services/contract-lifecycle", () => ({
+  syncUnitStatus: (...args: unknown[]) => mockSyncUnitStatus(...args),
+  expireEndedContracts: (...args: unknown[]) => mockExpireEnded(...args),
+  assertNoOverlappingContract: (...args: unknown[]) => mockAssertNoOverlap(...args),
+}));
 vi.mock("@/server/services/notifications", () => ({
   sendPaymentConfirmation: (...args: unknown[]) => mockSendPaymentConfirmation(...args),
 }));
@@ -100,6 +110,9 @@ beforeEach(() => {
     dbUser: { id: USER, tenantId: TENANT },
   });
   mockRequirePermission.mockResolvedValue(undefined);
+  mockSyncUnitStatus.mockResolvedValue({ unitStatus: "RENTADA", propertyStatus: "EN_RENTA" });
+  mockExpireEnded.mockResolvedValue({ expired: 0, pendingRenewal: 0 });
+  mockAssertNoOverlap.mockResolvedValue(undefined);
 });
 
 // ============================================================================
@@ -107,7 +120,7 @@ beforeEach(() => {
 // ============================================================================
 
 describe("Fase 1 — Crear contrato", () => {
-  it("crea en DRAFT, marca la unit RENTADA, no genera rentas todavía", async () => {
+  it("crea en DRAFT, aparta la unit (sync de estado), no genera rentas todavía", async () => {
     unitMock.findFirst.mockResolvedValue({
       id: "unit-1",
       code: "L1",
@@ -142,9 +155,8 @@ describe("Fase 1 — Crear contrato", () => {
     });
 
     expect(contract.status).toBe("DRAFT");
-    expect(unitMock.updateMany).toHaveBeenCalledWith(
-      expect.objectContaining({ data: { status: "RENTADA" } }),
-    );
+    // Un borrador aparta el local (APARTADA); se deriva en syncUnitStatus.
+    expect(mockSyncUnitStatus).toHaveBeenCalledWith(expect.anything(), TENANT, "unit-1");
     expect(mockGenerateRents).not.toHaveBeenCalled();
   });
 
@@ -176,7 +188,13 @@ describe("Fase 1 — Crear contrato", () => {
 
 describe("Fase 2 — Activar contrato", () => {
   it("DRAFT → ACTIVE y genera 12 rentas mensuales", async () => {
-    contractMock.findFirst.mockResolvedValue({ id: "contract-1", status: "DRAFT" });
+    contractMock.findFirst.mockResolvedValue({
+      id: "contract-1",
+      status: "DRAFT",
+      unitId: "unit-1",
+      startDate: utc(2026, 0, 1),
+      endDate: utc(2026, 11, 31),
+    });
     contractMock.findFirstOrThrow.mockResolvedValue({ id: "contract-1", status: "ACTIVE" });
     mockGenerateRents.mockResolvedValue({
       contractId: "contract-1",
@@ -195,6 +213,10 @@ describe("Fase 2 — Activar contrato", () => {
       data: { status: string };
     };
     expect(statusUpdate.data.status).toBe("ACTIVE");
+    // Valida traslape, cierra el contrato anterior (renovación) y marca el local.
+    expect(mockAssertNoOverlap).toHaveBeenCalledOnce();
+    expect(mockExpireEnded).toHaveBeenCalledWith(TENANT, { unitId: "unit-1" });
+    expect(mockSyncUnitStatus).toHaveBeenCalledWith(expect.anything(), TENANT, "unit-1");
   });
 
   it("no activa un contrato que ya está ACTIVE", async () => {
@@ -299,10 +321,10 @@ describe("Fase 4 — Terminar contrato", () => {
     };
     expect(contractUpdate.data.status).toBe("TERMINATED");
 
-    const unitUpdate = unitMock.updateMany.mock.calls[0]?.[0] as {
-      data: { status: string };
-    };
-    expect(unitUpdate.data.status).toBe("DISPONIBLE");
+    // El local se libera (DISPONIBLE) al re-derivar su estado sin contrato vigente.
+    expect(mockSyncUnitStatus).toHaveBeenCalledWith(expect.anything(), TENANT, "unit-1", {
+      releaseReservation: true,
+    });
   });
 
   it("el AuditLog incluye la razón de terminación y la unit liberada", async () => {
@@ -343,6 +365,7 @@ describe("Fase 4 — Terminar contrato", () => {
       }),
     ).rejects.toThrow(/terminado/i);
     expect(unitMock.updateMany).not.toHaveBeenCalled();
+    expect(mockSyncUnitStatus).not.toHaveBeenCalled();
   });
 });
 

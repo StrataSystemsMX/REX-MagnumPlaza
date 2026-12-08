@@ -1,6 +1,7 @@
 import { Prisma } from "@/generated/prisma/client";
 import { prisma } from "@/server/prisma/client";
 import { getOperatingExpenseRows } from "@/server/services/consolidated-expenses";
+import { CURRENT_CONTRACT_STATUSES } from "@/shared/constants/contract-statuses";
 
 const ZERO = new Prisma.Decimal(0);
 const dec = (v: Prisma.Decimal | number | string | null | undefined) =>
@@ -98,7 +99,7 @@ export async function getLegalEntityMetrics(
       where: { tenantId, ownerEntityId: legalEntityId, isActive: true },
       select: {
         id: true, name: true, type: true, managerEntityId: true,
-        units: { where: { isActive: true }, select: { id: true, contracts: { where: { status: "ACTIVE" }, select: { id: true }, take: 1 } } },
+        units: { where: { isActive: true }, select: { id: true, contracts: { where: { status: { in: CURRENT_CONTRACT_STATUSES } }, select: { id: true }, take: 1 } } },
       },
       orderBy: { name: "asc" },
     }),
@@ -106,7 +107,7 @@ export async function getLegalEntityMetrics(
       where: { tenantId, managerEntityId: legalEntityId, isActive: true },
       select: {
         id: true, name: true, type: true, ownerEntityId: true,
-        units: { where: { isActive: true }, select: { id: true, contracts: { where: { status: "ACTIVE" }, select: { id: true }, take: 1 } } },
+        units: { where: { isActive: true }, select: { id: true, contracts: { where: { status: { in: CURRENT_CONTRACT_STATUSES } }, select: { id: true }, take: 1 } } },
       },
       orderBy: { name: "asc" },
     }),
@@ -200,7 +201,7 @@ export async function getLegalEntityMetrics(
       prisma.contract.aggregate({
         where: {
           tenantId,
-          status: "ACTIVE",
+          status: { in: CURRENT_CONTRACT_STATUSES },
           unit: { propertyId: { in: propertyIds } },
         },
         _sum: { monthlyAmount: true },

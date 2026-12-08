@@ -6,6 +6,12 @@ import { requireAuth } from "@/server/auth/get-session";
 import { requirePermission } from "@/server/auth/permissions";
 import { prisma } from "@/server/prisma/client";
 import { logAudit as logAuditCore } from "@/server/services/audit";
+import {
+  assertNoOverlappingContract,
+  expireEndedContracts,
+  syncUnitStatus,
+} from "@/server/services/contract-lifecycle";
+import { CURRENT_CONTRACT_STATUSES } from "@/shared/constants/contract-statuses";
 import { serializeFields } from "@/shared/audit/field-types";
 import {
   generateRentsForContract,
@@ -59,9 +65,16 @@ export async function actionCreateContract(
   if (!unit) {
     throw new Error("Unidad no encontrada o fuera de tu tenant.");
   }
-  if (unit.status === "RENTADA") {
+  // El bloqueo se basa en los contratos (no solo en Unit.status, que puede
+  // estar desfasado): si hay uno vigente o en renovación, hay que terminarlo
+  // o renovarlo antes.
+  const currentContract = await prisma.contract.findFirst({
+    where: { tenantId, unitId: data.unitId, status: { in: CURRENT_CONTRACT_STATUSES } },
+    select: { id: true },
+  });
+  if (unit.status === "RENTADA" || currentContract) {
     throw new Error(
-      `La unidad ${unit.code} ya está rentada. Termina el contrato vigente antes de crear uno nuevo.`,
+      `La unidad ${unit.code} ya está rentada. Termina o renueva el contrato vigente antes de crear uno nuevo.`,
     );
   }
   if (unit.property.status === "BLOQUEADO") {
@@ -104,10 +117,8 @@ export async function actionCreateContract(
       },
     });
 
-    await tx.unit.updateMany({
-      where: { id: data.unitId, tenantId },
-      data: { status: "RENTADA" },
-    });
+    // Un borrador aparta el local; al activarlo pasa a RENTADA.
+    await syncUnitStatus(tx, tenantId, data.unitId);
 
     return contract;
   });
@@ -124,6 +135,7 @@ export async function actionCreateContract(
 
   revalidatePath("/contracts");
   revalidatePath(`/properties/${unit.id}`);
+  revalidatePath("/plazas", "layout");
   revalidateTag(`kpi-${tenantId}`);
   return created;
 }
@@ -150,6 +162,17 @@ export async function actionUpdateContract(
   const prev = await prisma.contract.findFirst({ where: { id, tenantId } });
   if (!prev) {
     throw new Error("Contrato no encontrado o fuera de tu tenant.");
+  }
+
+  // Activar por esta vía no puede empalmarse con otro contrato vigente del
+  // mismo local (duplicaría los cargos).
+  if (data.status === "ACTIVE" && prev.status !== "ACTIVE") {
+    await assertNoOverlappingContract(tenantId, {
+      id,
+      unitId: prev.unitId,
+      startDate: data.startDate ?? prev.startDate,
+      endDate: data.endDate ?? prev.endDate,
+    });
   }
 
   const update: Prisma.ContractUpdateManyMutationInput = {};
@@ -205,8 +228,18 @@ export async function actionUpdateContract(
   let rentsCreated = 0;
   if (becameActive) {
     rentsCreated = (await generateRentsForContract(tenantId, id)).created;
-  } else if (updated.status === "ACTIVE" && rentAffecting) {
+  } else if (CURRENT_CONTRACT_STATUSES.includes(updated.status) && rentAffecting) {
     reconcile = await reconcileRentsForContract(tenantId, id);
+  }
+
+  // El estado del local sigue al de sus contratos (activar → RENTADA;
+  // cancelar/terminar/vencer → libre). Si se activó una renovación, el
+  // contrato anterior ya vencido se cierra.
+  if (prev.status !== updated.status || data.endDate !== undefined) {
+    if (becameActive) {
+      await expireEndedContracts(tenantId, { unitId: prev.unitId });
+    }
+    await syncUnitStatus(prisma, tenantId, prev.unitId, { releaseReservation: true });
   }
 
   await logAudit(tenantId, dbUser.id, "UPDATE", id, {
@@ -224,6 +257,7 @@ export async function actionUpdateContract(
   revalidatePath("/contracts");
   revalidatePath(`/contracts/${id}`);
   revalidatePath("/collections");
+  revalidatePath("/plazas", "layout");
   revalidateTag(`kpi-${tenantId}`);
   return { reconcile };
 }
@@ -237,7 +271,7 @@ export async function actionActivateContract(id: string): Promise<{
 
   const current = await prisma.contract.findFirst({
     where: { id, tenantId },
-    select: { id: true, status: true },
+    select: { id: true, status: true, unitId: true, startDate: true, endDate: true },
   });
   if (!current) throw new Error("Contrato no encontrado o fuera de tu tenant.");
   if (current.status !== "DRAFT") {
@@ -245,6 +279,7 @@ export async function actionActivateContract(id: string): Promise<{
       `Solo se puede activar un contrato en borrador. Estado actual: ${current.status}.`,
     );
   }
+  await assertNoOverlappingContract(tenantId, current);
 
   await prisma.contract.updateMany({
     where: { id, tenantId },
@@ -252,6 +287,11 @@ export async function actionActivateContract(id: string): Promise<{
   });
 
   const result = await generateRentsForContract(tenantId, id);
+
+  // Si es una renovación, el contrato anterior ya vencido se cierra; el local
+  // queda RENTADA.
+  await expireEndedContracts(tenantId, { unitId: current.unitId });
+  await syncUnitStatus(prisma, tenantId, current.unitId);
 
   const updated = await prisma.contract.findFirstOrThrow({
     where: { id, tenantId },
@@ -264,6 +304,7 @@ export async function actionActivateContract(id: string): Promise<{
 
   revalidatePath("/contracts");
   revalidatePath(`/contracts/${id}`);
+  revalidatePath("/plazas", "layout");
   revalidateTag(`kpi-${tenantId}`);
   return { contract: updated, rentsCreated: result.created };
 }
@@ -279,7 +320,7 @@ export async function actionTerminateContract(
 
   const contract = await prisma.contract.findFirst({
     where: { id, tenantId },
-    select: { id: true, unitId: true, status: true, notes: true },
+    select: { id: true, unitId: true, status: true, notes: true, endDate: true },
   });
   if (!contract) throw new Error("Contrato no encontrado o fuera de tu tenant.");
   if (contract.status === "TERMINATED" || contract.status === "CANCELLED") {
@@ -289,20 +330,25 @@ export async function actionTerminateContract(
   const noteSuffix = `\n[Terminado ${data.terminationDate.toISOString().slice(0, 10)}] ${data.reason}`;
   const updatedNotes = (contract.notes ?? "") + noteSuffix;
 
+  // Terminar no puede alargar el contrato: si la fecha de terminación cae
+  // después del fin pactado (contrato pendiente de renovación que nunca se
+  // renovó), se conserva el fin original.
+  const endDate =
+    contract.endDate && data.terminationDate.getTime() > contract.endDate.getTime()
+      ? contract.endDate
+      : data.terminationDate;
+
   // Cambiar estado del contrato y liberar la unidad. NO se borran rents.
   await prisma.$transaction(async (tx) => {
     await tx.contract.updateMany({
       where: { id, tenantId },
       data: {
         status: "TERMINATED",
-        endDate: data.terminationDate,
+        endDate,
         notes: updatedNotes,
       },
     });
-    await tx.unit.updateMany({
-      where: { id: contract.unitId, tenantId },
-      data: { status: "DISPONIBLE" },
-    });
+    await syncUnitStatus(tx, tenantId, contract.unitId, { releaseReservation: true });
   });
 
   const updated = await prisma.contract.findFirstOrThrow({
@@ -318,6 +364,7 @@ export async function actionTerminateContract(
 
   revalidatePath("/contracts");
   revalidatePath(`/contracts/${id}`);
+  revalidatePath("/plazas", "layout");
   revalidateTag(`kpi-${tenantId}`);
   return updated;
 }
@@ -335,6 +382,30 @@ export async function actionRenewContract(
     where: { id, tenantId },
   });
   if (!parent) throw new Error("Contrato no encontrado o fuera de tu tenant.");
+
+  // Se renueva un contrato vigente, pendiente de renovación o ya vencido
+  // (política CRT 2026-12-06: un vencido también se puede renovar).
+  const renewable: ContractModel["status"][] = ["ACTIVE", "PENDING_RENEWAL", "EXPIRED"];
+  if (!renewable.includes(parent.status)) {
+    throw new Error("Solo se pueden renovar contratos vigentes, pendientes de renovación o vencidos.");
+  }
+  if (parent.status === "EXPIRED") {
+    // Si el local ya se rentó a alguien más, no hay nada que renovar.
+    const taken = await prisma.contract.findFirst({
+      where: {
+        tenantId,
+        unitId: parent.unitId,
+        id: { not: parent.id },
+        status: { in: CURRENT_CONTRACT_STATUSES },
+      },
+      select: { lessee: { select: { legalName: true } } },
+    });
+    if (taken) {
+      throw new Error(
+        `El local ya tiene un contrato vigente con ${taken.lessee.legalName}; no se puede renovar este contrato vencido.`,
+      );
+    }
+  }
 
   // El hijo arranca en la fecha de inicio indicada (editable después si la firma
   // se retrasa). El validador ya garantiza newEndDate > newStartDate.
@@ -355,15 +426,21 @@ export async function actionRenewContract(
       lateFeePercentage: parent.lateFeePercentage,
       autoRenew: parent.autoRenew,
       friendlyReminderEnabled: parent.friendlyReminderEnabled,
+      paymentMethodNote: parent.paymentMethodNote,
+      bankAccount: parent.bankAccount,
       notes: `Renovación de ${id}.`,
     },
   });
 
-  // Marcamos el padre como pendiente de renovación para alertas visuales.
-  await prisma.contract.updateMany({
-    where: { id, tenantId },
-    data: { status: "PENDING_RENEWAL" },
-  });
+  // Un contrato vigente queda pendiente de renovación (alerta visual); uno ya
+  // vencido conserva su estado. El local queda rentado o apartado.
+  if (parent.status === "ACTIVE") {
+    await prisma.contract.updateMany({
+      where: { id, tenantId },
+      data: { status: "PENDING_RENEWAL" },
+    });
+  }
+  await syncUnitStatus(prisma, tenantId, parent.unitId);
 
   await logAudit(tenantId, dbUser.id, "CREATE", child.id, {
     renewedFrom: id,
@@ -373,6 +450,7 @@ export async function actionRenewContract(
 
   revalidatePath("/contracts");
   revalidatePath(`/contracts/${id}`);
+  revalidatePath("/plazas", "layout");
   revalidateTag(`kpi-${tenantId}`);
   return child;
 }

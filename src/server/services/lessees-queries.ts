@@ -2,6 +2,7 @@ import { requireAuth } from "@/server/auth/get-session";
 import { prisma } from "@/server/prisma/client";
 import { serializeDecimals } from "@/shared/utils/serialize-decimals";
 import type { Prisma } from "@/generated/prisma/client";
+import { CURRENT_CONTRACT_STATUSES } from "@/shared/constants/contract-statuses";
 
 export type LesseeStatusFilter = "active" | "inactive" | "all";
 
@@ -33,7 +34,7 @@ export async function getLessees(filters: LesseeFilters = {}) {
     orderBy: { legalName: "asc" },
     include: {
       contracts: {
-        where: { status: "ACTIVE" },
+        where: { status: { in: CURRENT_CONTRACT_STATUSES } },
         select: {
           id: true,
           unit: {

@@ -1,5 +1,6 @@
 import { cache } from "react";
 import { Prisma } from "@/generated/prisma/client";
+import { CURRENT_CONTRACT_STATUSES, SIGNED_CONTRACT_STATUSES } from "@/shared/constants/contract-statuses";
 import { prisma } from "@/server/prisma/client";
 import type { ContractStatus } from "@/generated/prisma/enums";
 import {
@@ -93,7 +94,7 @@ const fetchDashboardMetricsImpl = async (
       select: { id: true, status: true, propertyId: true },
     }),
     prisma.contract.findMany({
-      where: { tenantId, status: "ACTIVE" satisfies ContractStatus },
+      where: { tenantId, status: { in: CURRENT_CONTRACT_STATUSES } },
       select: {
         id: true,
         monthlyAmount: true,
@@ -255,8 +256,10 @@ const fetchDashboardMetricsImpl = async (
     prisma.contract.findMany({
       where: {
         tenantId,
-        status: "ACTIVE",
+        // Contratos que cubrieron el mes anterior, aunque hoy ya hayan vencido.
+        status: { in: SIGNED_CONTRACT_STATUSES },
         startDate: { lt: prevMonthEnd },
+        endDate: { gte: prevMonthStart },
       },
       select: { monthlyAmount: true },
     }),
