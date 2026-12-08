@@ -7,11 +7,17 @@ const mockRevalidatePath = vi.fn();
 
 const maintenanceMock = {
   create: vi.fn(),
+  findFirst: vi.fn(),
   findFirstOrThrow: vi.fn(),
   update: vi.fn(),
 };
 const propertyMock = { findFirstOrThrow: vi.fn() };
-const expenseMock = { create: vi.fn() };
+const expenseMock = {
+  create: vi.fn(),
+  findFirst: vi.fn(),
+  updateMany: vi.fn(),
+  deleteMany: vi.fn(),
+};
 const expenseCategoryMock = { findFirst: vi.fn() };
 const unitMock = { findFirst: vi.fn() };
 const auditLogMock = { create: vi.fn() };
@@ -63,7 +69,29 @@ beforeEach(() => {
     managerEntityId: "entity-1",
   });
   maintenanceMock.create.mockResolvedValue({ id: "maint-1" });
+  // syncMaintenanceExpense relee el mantenimiento; por defecto no hay egreso ligado.
+  maintenanceMock.findFirst.mockResolvedValue(null);
+  expenseMock.findFirst.mockResolvedValue(null);
+  expenseMock.create.mockResolvedValue({ id: "expense-auto-1" });
 });
+
+/** Lo que syncMaintenanceExpense lee del mantenimiento recién guardado. */
+function storedMaintenance(overrides: Record<string, unknown> = {}) {
+  return {
+    id: "maint-1",
+    title: "Cambio de vidrio",
+    cost: new Prisma.Decimal(3500),
+    vendor: null,
+    status: "PLANNED",
+    responsibility: "OWNER",
+    scheduledDate: utc(2026, 4, 20),
+    createdAt: utc(2026, 4, 1),
+    propertyId: "prop-1",
+    property: { name: "Plaza Progreso", managerEntityId: "entity-1" },
+    unit: null,
+    ...overrides,
+  };
+}
 
 // ============================================================================
 // actionCreateMaintenance
@@ -94,7 +122,7 @@ describe("actionCreateMaintenance", () => {
 
   it("crea mantenimiento con costo → auto-crea egreso ligado", async () => {
     expenseCategoryMock.findFirst.mockResolvedValue({ id: "cat-mant" });
-    expenseMock.create.mockResolvedValue({ id: "expense-auto-1" });
+    maintenanceMock.findFirst.mockResolvedValue(storedMaintenance());
 
     const { actionCreateMaintenance } = await import("@/server/services/maintenances");
     await actionCreateMaintenance({
@@ -128,6 +156,7 @@ describe("actionCreateMaintenance", () => {
 
   it("con costo pero sin categoría MANTENIMIENTO_PLAZAS — no crea egreso", async () => {
     expenseCategoryMock.findFirst.mockResolvedValue(null);
+    maintenanceMock.findFirst.mockResolvedValue(storedMaintenance({ title: "Pintura" }));
 
     const { actionCreateMaintenance } = await import("@/server/services/maintenances");
     await actionCreateMaintenance({
@@ -145,8 +174,9 @@ describe("actionCreateMaintenance", () => {
 
   it("incluye código de unidad en la descripción del egreso", async () => {
     expenseCategoryMock.findFirst.mockResolvedValue({ id: "cat-mant" });
-    unitMock.findFirst.mockResolvedValue({ code: "L7" });
-    expenseMock.create.mockResolvedValue({ id: "expense-auto-1" });
+    maintenanceMock.findFirst.mockResolvedValue(
+      storedMaintenance({ title: "Plomería", unit: { code: "L7" } }),
+    );
 
     const { actionCreateMaintenance } = await import("@/server/services/maintenances");
     await actionCreateMaintenance({
@@ -154,7 +184,7 @@ describe("actionCreateMaintenance", () => {
       unitId: "unit-7",
       title: "Plomería",
       type: "CORRECTIVE",
-      responsibility: "LESSEE",
+      responsibility: "OWNER",
       isRecurring: false,
       cost: 1200,
       scheduledDate: undefined,
@@ -164,6 +194,24 @@ describe("actionCreateMaintenance", () => {
       data: { description: string };
     };
     expect(expenseArg.data.description).toContain("L7");
+  });
+
+  it("a cargo del inquilino no genera egreso del dueño", async () => {
+    expenseCategoryMock.findFirst.mockResolvedValue({ id: "cat-mant" });
+    maintenanceMock.findFirst.mockResolvedValue(storedMaintenance({ responsibility: "LESSEE" }));
+
+    const { actionCreateMaintenance } = await import("@/server/services/maintenances");
+    await actionCreateMaintenance({
+      propertyId: "prop-1",
+      title: "Plomería",
+      type: "CORRECTIVE",
+      responsibility: "LESSEE",
+      isRecurring: false,
+      cost: 1200,
+      scheduledDate: undefined,
+    });
+
+    expect(expenseMock.create).not.toHaveBeenCalled();
   });
 
   it("falla si la propiedad no pertenece al tenant", async () => {
@@ -254,5 +302,73 @@ describe("actionUpdateMaintenanceStatus", () => {
       data: { completedDate: Date };
     };
     expect(updateArg.data.completedDate).toEqual(explicitDate);
+  });
+});
+
+// ============================================================================
+// Egreso ligado al editar (syncMaintenanceExpense)
+// ============================================================================
+
+describe("egreso ligado al editar un mantenimiento", () => {
+  it("si el costo se captura al completar, se crea el egreso", async () => {
+    maintenanceMock.findFirstOrThrow.mockResolvedValue({ id: "maint-1", status: "IN_PROGRESS" });
+    maintenanceMock.update.mockResolvedValue({ id: "maint-1" });
+    maintenanceMock.findFirst.mockResolvedValue(storedMaintenance({ status: "COMPLETED" }));
+    expenseCategoryMock.findFirst.mockResolvedValue({ id: "cat-mant" });
+
+    const { actionUpdateMaintenanceStatus } = await import("@/server/services/maintenances");
+    await actionUpdateMaintenanceStatus({
+      maintenanceId: "maint-1",
+      status: "COMPLETED",
+      completedDate: undefined,
+      cost: 3500,
+    });
+
+    expect(expenseMock.create).toHaveBeenCalledOnce();
+  });
+
+  it("si ya existe el egreso ligado, lo actualiza en vez de duplicarlo", async () => {
+    maintenanceMock.findFirstOrThrow.mockResolvedValue({ id: "maint-1", status: "IN_PROGRESS" });
+    maintenanceMock.update.mockResolvedValue({ id: "maint-1" });
+    maintenanceMock.findFirst.mockResolvedValue(storedMaintenance({ cost: new Prisma.Decimal(4200) }));
+    expenseMock.findFirst.mockResolvedValue({ id: "exp-1", isPaid: false });
+
+    const { actionUpdateMaintenanceStatus } = await import("@/server/services/maintenances");
+    await actionUpdateMaintenanceStatus({
+      maintenanceId: "maint-1",
+      status: "COMPLETED",
+      completedDate: undefined,
+      cost: 4200,
+    });
+
+    expect(expenseMock.create).not.toHaveBeenCalled();
+    const arg = expenseMock.updateMany.mock.calls[0]?.[0] as {
+      where: { id: string; tenantId: string };
+      data: { amount: Prisma.Decimal };
+    };
+    expect(arg.where).toEqual({ id: "exp-1", tenantId: TENANT });
+    expect(arg.data.amount.toString()).toBe("4200");
+  });
+
+  it("al cancelar, retira el egreso pendiente pero conserva uno ya pagado", async () => {
+    maintenanceMock.findFirstOrThrow.mockResolvedValue({ id: "maint-1", status: "PLANNED" });
+    maintenanceMock.update.mockResolvedValue({ id: "maint-1" });
+    maintenanceMock.findFirst.mockResolvedValue(storedMaintenance({ status: "CANCELLED" }));
+    expenseMock.findFirst.mockResolvedValueOnce({ id: "exp-1", isPaid: false });
+
+    const { actionUpdateMaintenanceStatus } = await import("@/server/services/maintenances");
+    const input = {
+      maintenanceId: "maint-1",
+      status: "CANCELLED" as const,
+      completedDate: undefined,
+      cost: undefined,
+    };
+    await actionUpdateMaintenanceStatus(input);
+    expect(expenseMock.deleteMany).toHaveBeenCalledWith({ where: { id: "exp-1", tenantId: TENANT } });
+
+    expenseMock.deleteMany.mockClear();
+    expenseMock.findFirst.mockResolvedValueOnce({ id: "exp-1", isPaid: true });
+    await actionUpdateMaintenanceStatus(input);
+    expect(expenseMock.deleteMany).not.toHaveBeenCalled();
   });
 });
