@@ -46,11 +46,26 @@ export async function syncMaintenanceExpense(
       scheduledDate: true,
       createdAt: true,
       propertyId: true,
-      property: { select: { name: true, managerEntityId: true } },
-      unit: { select: { code: true } },
+      unitId: true,
     },
   });
   if (!m) return "unchanged";
+
+  // Inmueble y local se leen filtrados por tenant (no por relación anidada)
+  // para que un unitId ajeno nunca filtre datos de otro tenant.
+  const [property, unit] = await Promise.all([
+    prisma.property.findFirst({
+      where: { id: m.propertyId, tenantId },
+      select: { name: true, managerEntityId: true },
+    }),
+    m.unitId
+      ? prisma.unit.findFirst({
+          where: { id: m.unitId, tenantId, propertyId: m.propertyId },
+          select: { code: true },
+        })
+      : Promise.resolve(null),
+  ]);
+  if (!property) return "unchanged";
 
   const marker = maintenanceExpenseMarker(m.id);
   const linked = await prisma.expense.findFirst({
@@ -73,9 +88,9 @@ export async function syncMaintenanceExpense(
     return "removed";
   }
 
-  const locator = m.unit?.code ? `${m.property.name} ${m.unit.code}` : m.property.name;
+  const locator = unit?.code ? `${property.name} ${unit.code}` : property.name;
   const data = {
-    legalEntityId: m.property.managerEntityId,
+    legalEntityId: property.managerEntityId,
     propertyId: m.propertyId,
     amount: new Prisma.Decimal(m.cost ?? 0),
     description: `Mantenimiento: ${m.title} — ${locator}`.slice(0, 200),

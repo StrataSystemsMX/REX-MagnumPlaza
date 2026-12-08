@@ -26,17 +26,32 @@ async function logAudit(
   await logAuditCore({ tenantId, userId, action, entityType: "Maintenance", entityId, changes });
 }
 
+/** El local debe ser del mismo tenant e inmueble que el mantenimiento. */
+async function assertUnitInProperty(
+  tenantId: string,
+  propertyId: string,
+  unitId: string | null | undefined,
+): Promise<void> {
+  if (!unitId) return;
+  const unit = await prisma.unit.findFirst({
+    where: { id: unitId, tenantId, propertyId },
+    select: { id: true },
+  });
+  if (!unit) throw new Error("El local no pertenece a este inmueble.");
+}
+
 export async function actionCreateMaintenance(input: CreateMaintenanceInput) {
   const { tenantId, dbUser } = await requireAuth();
   await requirePermission(dbUser.id, "maintenance.create");
 
   const data = createMaintenanceSchema.parse(input);
 
-  // Valida que el inmueble pertenezca al tenant antes de crear.
+  // Valida que el inmueble (y el local, si viene) pertenezcan al tenant.
   await prisma.property.findFirstOrThrow({
     where: { id: data.propertyId, tenantId },
     select: { id: true },
   });
+  await assertUnitInProperty(tenantId, data.propertyId, data.unitId);
 
   const maintenance = await prisma.maintenance.create({
     data: {
@@ -88,6 +103,7 @@ export async function actionUpdateMaintenance(input: UpdateMaintenanceInput) {
     where: { id: data.propertyId, tenantId },
     select: { id: true },
   });
+  await assertUnitInProperty(tenantId, data.propertyId, data.unitId);
 
   // Si se pasa a COMPLETED y no tenía fecha, ponemos hoy. Si se cambia a un
   // estado distinto de COMPLETED, limpiamos la fecha.

@@ -11,7 +11,7 @@ const maintenanceMock = {
   findFirstOrThrow: vi.fn(),
   update: vi.fn(),
 };
-const propertyMock = { findFirstOrThrow: vi.fn() };
+const propertyMock = { findFirst: vi.fn(), findFirstOrThrow: vi.fn() };
 const expenseMock = {
   create: vi.fn(),
   findFirst: vi.fn(),
@@ -73,6 +73,8 @@ beforeEach(() => {
   maintenanceMock.findFirst.mockResolvedValue(null);
   expenseMock.findFirst.mockResolvedValue(null);
   expenseMock.create.mockResolvedValue({ id: "expense-auto-1" });
+  propertyMock.findFirst.mockResolvedValue({ name: "Plaza Progreso", managerEntityId: "entity-1" });
+  unitMock.findFirst.mockResolvedValue(null);
 });
 
 /** Lo que syncMaintenanceExpense lee del mantenimiento recién guardado. */
@@ -87,8 +89,7 @@ function storedMaintenance(overrides: Record<string, unknown> = {}) {
     scheduledDate: utc(2026, 4, 20),
     createdAt: utc(2026, 4, 1),
     propertyId: "prop-1",
-    property: { name: "Plaza Progreso", managerEntityId: "entity-1" },
-    unit: null,
+    unitId: null,
     ...overrides,
   };
 }
@@ -175,8 +176,9 @@ describe("actionCreateMaintenance", () => {
   it("incluye código de unidad en la descripción del egreso", async () => {
     expenseCategoryMock.findFirst.mockResolvedValue({ id: "cat-mant" });
     maintenanceMock.findFirst.mockResolvedValue(
-      storedMaintenance({ title: "Plomería", unit: { code: "L7" } }),
+      storedMaintenance({ title: "Plomería", unitId: "unit-7" }),
     );
+    unitMock.findFirst.mockResolvedValue({ id: "unit-7", code: "L7" });
 
     const { actionCreateMaintenance } = await import("@/server/services/maintenances");
     await actionCreateMaintenance({
@@ -194,6 +196,30 @@ describe("actionCreateMaintenance", () => {
       data: { description: string };
     };
     expect(expenseArg.data.description).toContain("L7");
+  });
+
+  it("rechaza un local que no es del inmueble ni del tenant", async () => {
+    propertyMock.findFirstOrThrow.mockResolvedValue({ id: "prop-1" });
+    unitMock.findFirst.mockResolvedValue(null);
+
+    const { actionCreateMaintenance } = await import("@/server/services/maintenances");
+    await expect(
+      actionCreateMaintenance({
+        propertyId: "prop-1",
+        unitId: "unit-ajena",
+        title: "Plomería",
+        type: "CORRECTIVE",
+        responsibility: "OWNER",
+        isRecurring: false,
+        cost: 1200,
+        scheduledDate: undefined,
+      }),
+    ).rejects.toThrow(/no pertenece/i);
+    expect(maintenanceMock.create).not.toHaveBeenCalled();
+    const unitWhere = unitMock.findFirst.mock.calls[0]?.[0] as {
+      where: { id: string; tenantId: string; propertyId: string };
+    };
+    expect(unitWhere.where).toEqual({ id: "unit-ajena", tenantId: TENANT, propertyId: "prop-1" });
   });
 
   it("a cargo del inquilino no genera egreso del dueño", async () => {
