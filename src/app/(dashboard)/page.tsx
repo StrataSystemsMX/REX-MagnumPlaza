@@ -35,12 +35,13 @@ export default async function DashboardPage({ searchParams }: PageProps) {
 
   const isPromoter = roles.includes("PROMOTER");
   const isLessee   = roles.includes("LESSEE");
-  if (isPromoter || isLessee) redirect(isPromoter ? "/promoter" : "/portal");
+  // Promotores e inquilinos aún no tienen portal (Fase 4).
+  if (isPromoter || isLessee) redirect("/cuenta-no-autorizada?motivo=rol");
 
   const canSeeAll =
     roles.includes("MASTER") || roles.includes("ADMIN") ||
     roles.includes("ACCOUNTANT") || roles.includes("OWNER");
-  if (!canSeeAll) redirect("/portal");
+  if (!canSeeAll) redirect("/cuenta-no-autorizada?motivo=rol");
 
   // `legalEntity=all` (chip "Todas" del móvil) ignora la razón social activa.
   const legalEntityParam =
