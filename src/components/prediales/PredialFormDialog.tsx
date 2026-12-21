@@ -44,6 +44,8 @@ interface Props {
   properties: ReadonlyArray<CadastralPropertyOption>;
   legalEntities: ReadonlyArray<LegalEntityOption>;
   defaultYear: number;
+  /** Inmueble preseleccionado al crear (p.ej. desde el detalle del inmueble). */
+  defaultPropertyId?: string;
   onClose: () => void;
 }
 
@@ -57,6 +59,7 @@ export function PredialFormDialog({
   properties,
   legalEntities,
   defaultYear,
+  defaultPropertyId,
   onClose,
 }: Props) {
   const router = useRouter();
@@ -120,7 +123,7 @@ export function PredialFormDialog({
       }
       setNotes(initial.notes ?? "");
     } else {
-      setPropertyId("");
+      setPropertyId(defaultPropertyId ?? "");
       setYear(String(defaultYear));
       setTotalAmount("");
       setDueDate(`${defaultYear}-03-31`);
@@ -129,7 +132,7 @@ export function PredialFormDialog({
       setPaidByThirdPartyName("");
       setNotes("");
     }
-  }, [open, mode, initial, defaultYear]);
+  }, [open, mode, initial, defaultYear, defaultPropertyId]);
 
   function onSubmit() {
     if (!propertyId) {

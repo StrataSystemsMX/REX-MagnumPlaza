@@ -7,6 +7,7 @@ import { prisma } from "@/server/prisma/client";
 import { serializeDecimals } from "@/shared/utils/serialize-decimals";
 import type { PropertyType } from "@/generated/prisma/enums";
 import type { Prisma } from "@/generated/prisma/client";
+import { CURRENT_CONTRACT_STATUSES } from "@/shared/constants/contract-statuses";
 
 export type PropertyStatusFilter = "active" | "inactive" | "all";
 
@@ -61,8 +62,10 @@ export async function getProperties(filters: PropertyFilters = {}) {
             orderBy: { code: "asc" },
           },
           contracts: {
-            where: { status: "ACTIVE" },
-            orderBy: { startDate: "desc" },
+            // Contrato actual del local: vigente o en renovación (el más antiguo
+            // primero, para no mostrar una renovación que aún no arranca).
+            where: { status: { in: CURRENT_CONTRACT_STATUSES } },
+            orderBy: { startDate: "asc" },
             take: 1,
             select: {
               id: true,

@@ -1,6 +1,6 @@
 "use server";
 
-import { revalidatePath } from "next/cache";
+import { revalidatePath, revalidateTag } from "next/cache";
 import { requireAuth } from "@/server/auth/get-session";
 import { requirePermission } from "@/server/auth/permissions";
 import { generateMonthlyRents } from "@/server/services/rent-generation";
@@ -35,6 +35,8 @@ export async function actionGenerateMissingRents(now?: string): Promise<{
   );
 
   revalidatePath("/rentas");
+  revalidatePath("/plazas", "layout");
+  revalidateTag(`kpi-${tenantId}`);
   revalidatePath("/collections");
   revalidatePath("/");
   return summary;

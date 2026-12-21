@@ -7,6 +7,7 @@ import type {
   ContractType,
   PropertyType,
 } from "@/generated/prisma/enums";
+import { CURRENT_CONTRACT_STATUSES } from "@/shared/constants/contract-statuses";
 
 const ZERO = new Prisma.Decimal(0);
 const dec = (v: Prisma.Decimal | number | string | null | undefined) =>
@@ -278,7 +279,7 @@ async function buildOccupancyReport(tenantId: string): Promise<OccupancyReport> 
       },
     }),
     prisma.contract.findMany({
-      where: { tenantId, status: "ACTIVE" },
+      where: { tenantId, status: { in: CURRENT_CONTRACT_STATUSES } },
       select: {
         monthlyAmount: true,
         unit: { select: { propertyId: true } },

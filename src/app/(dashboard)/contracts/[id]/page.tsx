@@ -26,10 +26,12 @@ interface Params {
 
 export default async function ContractDetailPage({
   params,
+  searchParams,
 }: {
   params: Promise<Params>;
+  searchParams: Promise<{ accion?: string }>;
 }) {
-  const { id } = await params;
+  const [{ id }, { accion }] = await Promise.all([params, searchParams]);
   const pageStart = performance.now();
   const { dbUser } = await requireAuth();
   const [contract, auditLog, canEditDocuments] = await Promise.all([
@@ -109,6 +111,7 @@ export default async function ContractDetailPage({
           <div className="shrink-0">
             <ContractActions
               contractId={contract.id}
+              autoOpenRenew={accion === "renovar"}
               status={contract.status}
               endDate={contract.endDate}
               monthlyAmount={String(contract.monthlyAmount)}

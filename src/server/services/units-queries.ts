@@ -1,5 +1,6 @@
 import { requireAuth } from "@/server/auth/get-session";
 import { prisma } from "@/server/prisma/client";
+import { CURRENT_CONTRACT_STATUSES } from "@/shared/constants/contract-statuses";
 
 /**
  * Detalle completo de un local/inmueble para la vista unificada
@@ -26,8 +27,9 @@ export async function getUnitDetail(unitId: string) {
         orderBy: { code: "asc" },
       },
       contracts: {
-        where: { status: "ACTIVE" },
-        orderBy: { startDate: "desc" },
+        // Contrato actual: vigente o en renovación (el que arrancó primero).
+        where: { status: { in: CURRENT_CONTRACT_STATUSES } },
+        orderBy: { startDate: "asc" },
         take: 1,
         include: { lessee: true },
       },

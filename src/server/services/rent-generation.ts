@@ -1,5 +1,6 @@
 import { Prisma } from "@/generated/prisma/client";
 import { prisma } from "@/server/prisma/client";
+import { CURRENT_CONTRACT_STATUSES } from "@/shared/constants/contract-statuses";
 import { computeRentStatus } from "@/server/services/rent-status";
 
 /**
@@ -161,8 +162,10 @@ export async function generateMonthlyRents(
   tenantId: string,
   options: { now?: Date } = {},
 ): Promise<GenerateRentsResult[]> {
+  // Incluye los pendientes de renovación: siguen vigentes hasta su endDate
+  // (generateRentsForContract nunca genera meses fuera del rango).
   const contracts = await prisma.contract.findMany({
-    where: { tenantId, status: "ACTIVE" },
+    where: { tenantId, status: { in: CURRENT_CONTRACT_STATUSES } },
     select: { id: true },
   });
 

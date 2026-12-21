@@ -1,5 +1,5 @@
 import { unstable_cache } from "next/cache";
-import { Prisma } from "@/generated/prisma/client";
+import type { Prisma } from "@/generated/prisma/client";
 import { prisma } from "@/server/prisma/client";
 import {
   buildPeriod,
@@ -13,12 +13,17 @@ import {
   computeRenewalRate,
   computeRoi,
   computeTenantTurnover,
-  renewalCandidateWindow,
+  dec,
+  dueCutoff,
+  snapshotAt,
+  sumMoney,
+  ZERO,
   type KpiPeriod,
   type KpiSet,
-  type KpiValue,
   type ReportScope,
+  type TenancyContract,
 } from "@/server/services/kpi-queries-helpers";
+import { SIGNED_CONTRACT_STATUSES } from "@/shared/constants/contract-statuses";
 
 export type { KpiSet, KpiStatus, KpiValue, ReportScope } from "@/server/services/kpi-queries-helpers";
 
@@ -28,7 +33,10 @@ export type { KpiSet, KpiStatus, KpiValue, ReportScope } from "@/server/services
 
 interface ScopeIds {
   propertyIds: string[];
+  /** Todos los locales activos del alcance (los contratos cuelgan de ellos). */
   unitIds: string[];
+  /** Locales que cuentan para ocupación: sin los agrupados bajo otro local. */
+  countableUnitIds: string[];
   totalAreaM2: number;
 }
 
@@ -36,11 +44,12 @@ async function resolveScopeIds(tenantId: string, scope: ReportScope): Promise<Sc
   if (scope.type === "unit") {
     const unit = await prisma.unit.findFirst({
       where: { id: scope.id, tenantId, isActive: true },
-      select: { id: true, propertyId: true, area: true },
+      select: { id: true, propertyId: true, area: true, parentUnitId: true },
     });
     return {
       propertyIds: unit ? [unit.propertyId] : [],
       unitIds: unit ? [unit.id] : [],
+      countableUnitIds: unit && !unit.parentUnitId ? [unit.id] : [],
       totalAreaM2: unit?.area ?? 0,
     };
   }
@@ -55,289 +64,143 @@ async function resolveScopeIds(tenantId: string, scope: ReportScope): Promise<Sc
     propertyWhere = { ...propertyWhere, id: scope.id };
   }
 
-  const props = await prisma.property.findMany({ where: propertyWhere, select: { id: true } });
+  const props = await prisma.property.findMany({
+    where: propertyWhere,
+    select: { id: true, totalArea: true },
+  });
   const propertyIds = props.map((p) => p.id);
 
   const units = await prisma.unit.findMany({
     where: { tenantId, isActive: true, propertyId: { in: propertyIds } },
-    select: { id: true, area: true },
+    select: { id: true, area: true, parentUnitId: true },
   });
+
+  // Área rentable: suma de los locales; si no la capturaron, el área del inmueble.
+  const unitArea = units.reduce((sum, u) => sum + (u.area ?? 0), 0);
+  const propertyArea = props.reduce((sum, p) => sum + (p.totalArea ?? 0), 0);
 
   return {
     propertyIds,
     unitIds: units.map((u) => u.id),
-    totalAreaM2: units.reduce((sum, u) => sum + (u.area ?? 0), 0),
+    countableUnitIds: units.filter((u) => !u.parentUnitId).map((u) => u.id),
+    totalAreaM2: unitArea > 0 ? unitArea : propertyArea,
   };
 }
 
 // ============================================================================
-// KPI 1 — Tasa de ocupación  (snapshot, no period-dependent)
+// Datos compartidos entre KPIs (una query por fuente)
 // ============================================================================
 
-async function kpiOccupancyRate(tenantId: string, unitIds: string[]): Promise<KpiValue | null> {
-  if (unitIds.length === 0) return null;
-
-  const units = await prisma.unit.findMany({
-    where: { tenantId, id: { in: unitIds }, isActive: true },
-    select: { status: true },
-  });
-
-  return computeOccupancyRate(units);
-}
-
-// ============================================================================
-// KPI 2 — Tiempo promedio de vacancia
-// ============================================================================
-
-async function kpiAvgVacancyDays(
+async function loadTenancyContracts(
   tenantId: string,
   unitIds: string[],
-  period: KpiPeriod,
-): Promise<KpiValue | null> {
-  if (unitIds.length === 0) return null;
-
-  const newContracts = await prisma.contract.findMany({
-    where: {
-      tenantId,
-      unitId: { in: unitIds },
-      startDate: { gte: period.start, lt: period.end },
-      status: { in: ["ACTIVE", "EXPIRED", "TERMINATED"] },
+): Promise<TenancyContract[]> {
+  if (unitIds.length === 0) return [];
+  return prisma.contract.findMany({
+    where: { tenantId, unitId: { in: unitIds }, status: { not: "CANCELLED" } },
+    select: {
+      id: true,
+      unitId: true,
+      lesseeId: true,
+      status: true,
+      startDate: true,
+      endDate: true,
     },
-    select: { unitId: true, startDate: true },
   });
-
-  if (newContracts.length === 0) return null;
-
-  const scopedUnitIds = [...new Set(newContracts.map((c) => c.unitId))];
-  const prevContracts = await prisma.contract.findMany({
-    where: {
-      tenantId,
-      unitId: { in: scopedUnitIds },
-      status: { in: ["EXPIRED", "TERMINATED"] },
-    },
-    select: { unitId: true, endDate: true },
-    orderBy: { endDate: "desc" },
-  });
-
-  return computeAvgVacancyDays(newContracts, prevContracts);
 }
 
-// ============================================================================
-// KPI 3 — MRR  (snapshot, no period-dependent)
-// ============================================================================
-
-async function kpiMrr(tenantId: string, unitIds: string[]): Promise<KpiValue | null> {
-  if (unitIds.length === 0) return null;
-
-  const contracts = await prisma.contract.findMany({
-    where: { tenantId, unitId: { in: unitIds }, status: "ACTIVE" },
-    select: { monthlyAmount: true },
+/** Pagos recibidos en el periodo (hasta el corte) de los locales del alcance. */
+async function loadPeriodPayments(tenantId: string, unitIds: string[], period: KpiPeriod) {
+  if (unitIds.length === 0) return [];
+  return prisma.payment.findMany({
+    where: {
+      tenantId,
+      paymentDate: { gte: period.start, lt: period.cutoff },
+      rent: { contract: { unitId: { in: unitIds } } },
+    },
+    select: { amount: true },
   });
-
-  return computeMrr(contracts);
 }
 
-// ============================================================================
-// KPI 4 — Índice de cobranza
-// ============================================================================
-
-async function kpiCollectionRate(
-  tenantId: string,
-  unitIds: string[],
-  period: KpiPeriod,
-): Promise<KpiValue | null> {
-  if (unitIds.length === 0) return null;
-
-  const rents = await prisma.rent.findMany({
+/** Rentas que ya vencieron dentro del periodo, con sus pagos (para puntualidad). */
+async function loadDueRents(tenantId: string, unitIds: string[], period: KpiPeriod) {
+  if (unitIds.length === 0) return [];
+  return prisma.rent.findMany({
     where: {
       tenantId,
       contract: { unitId: { in: unitIds } },
-      dueDate: { gte: period.start, lte: period.cutoff },
-      status: { notIn: ["PENDING", "WAIVED"] },
+      dueDate: { gte: period.start, lt: dueCutoff(period) },
     },
-    select: { status: true },
+    select: {
+      amountDue: true,
+      amountPaid: true,
+      amountWaived: true,
+      dueDate: true,
+      payments: { select: { amount: true, paymentDate: true } },
+    },
   });
-
-  return computeCollectionRate(rents);
 }
 
-// ============================================================================
-// KPI 5 — Cartera vencida %
-// ============================================================================
-
-async function kpiOverdueRate(
+/** Mantenimiento completado en el periodo a cargo del dueño (no del inquilino). */
+async function loadCompletedMaintenance(
   tenantId: string,
-  unitIds: string[],
+  scope: ReportScope,
+  ids: ScopeIds,
   period: KpiPeriod,
-): Promise<KpiValue | null> {
-  if (unitIds.length === 0) return null;
-
-  const rents = await prisma.rent.findMany({
+) {
+  if (ids.propertyIds.length === 0) return [];
+  return prisma.maintenance.findMany({
     where: {
       tenantId,
-      contract: { unitId: { in: unitIds } },
-      dueDate: { gte: period.start, lte: period.cutoff },
-      status: { notIn: ["PENDING", "WAIVED"] },
-    },
-    select: { amountDue: true, amountPaid: true, status: true },
-  });
-
-  return computeOverdueRate(rents);
-}
-
-// ============================================================================
-// KPI 6 — Rotación de inquilinos
-// ============================================================================
-
-async function kpiTenantTurnover(
-  tenantId: string,
-  unitIds: string[],
-  period: KpiPeriod,
-): Promise<KpiValue | null> {
-  if (unitIds.length === 0) return null;
-
-  const [ended, active] = await Promise.all([
-    prisma.contract.count({
-      where: {
-        tenantId,
-        unitId: { in: unitIds },
-        status: { in: ["EXPIRED", "TERMINATED"] },
-        endDate: { gte: period.start, lt: period.end },
-      },
-    }),
-    prisma.contract.count({
-      where: { tenantId, unitId: { in: unitIds }, status: "ACTIVE" },
-    }),
-  ]);
-
-  return computeTenantTurnover(ended, active);
-}
-
-// ============================================================================
-// KPI 7 — Costo de mantenimiento por m²
-// ============================================================================
-
-async function kpiMaintenanceCostPerSqm(
-  tenantId: string,
-  propertyIds: string[],
-  totalAreaM2: number,
-  period: KpiPeriod,
-): Promise<KpiValue | null> {
-  if (propertyIds.length === 0 || totalAreaM2 <= 0) return null;
-
-  const maintenances = await prisma.maintenance.findMany({
-    where: {
-      tenantId,
-      propertyId: { in: propertyIds },
+      ...(scope.type === "unit"
+        ? { unitId: { in: ids.unitIds } }
+        : { propertyId: { in: ids.propertyIds } }),
       status: "COMPLETED",
-      completedDate: { gte: period.start, lt: period.end },
-      cost: { not: null },
+      completedDate: { gte: period.start, lt: period.cutoff },
     },
-    select: { cost: true },
+    select: { cost: true, responsibility: true, createdAt: true, completedDate: true },
   });
-
-  return computeMaintenanceCostPerSqm(maintenances, totalAreaM2);
 }
 
-// ============================================================================
-// KPI 8 — Rentabilidad (ROI)
-// ============================================================================
-
-async function kpiRoi(
+/**
+ * Egresos de los inmuebles del alcance en el periodo: egresos ligados al
+ * inmueble (sin los generados desde un mantenimiento, que ya se cuentan por su
+ * costo) + predial pagado por el grupo. Para un local solo aplica su
+ * mantenimiento.
+ */
+async function loadPropertyExpenses(
   tenantId: string,
-  unitIds: string[],
-  propertyIds: string[],
+  scope: ReportScope,
+  ids: ScopeIds,
   period: KpiPeriod,
-): Promise<KpiValue | null> {
-  if (unitIds.length === 0) return null;
+): Promise<Prisma.Decimal> {
+  if (scope.type === "unit" || ids.propertyIds.length === 0) return ZERO;
 
-  const [payments, maintenances, activeContracts] = await Promise.all([
-    prisma.payment.findMany({
+  const [expenses, cadastral] = await Promise.all([
+    prisma.expense.aggregate({
       where: {
         tenantId,
+        propertyId: { in: ids.propertyIds },
+        expenseDate: { gte: period.start, lt: period.cutoff },
+        isNotRequired: false,
+        NOT: { notes: { contains: "[maintenance:" } },
+      },
+      _sum: { amount: true },
+    }),
+    prisma.cadastralPayment.findMany({
+      where: {
+        tenantId,
+        propertyId: { in: ids.propertyIds },
+        isPaid: true,
+        paidByThirdPartyName: null,
         paymentDate: { gte: period.start, lt: period.cutoff },
-        rent: { contract: { unitId: { in: unitIds } } },
       },
-      select: { amount: true },
-    }),
-    prisma.maintenance.findMany({
-      where: {
-        tenantId,
-        propertyId: { in: propertyIds },
-        status: "COMPLETED",
-        completedDate: { gte: period.start, lt: period.cutoff },
-        cost: { not: null },
-      },
-      select: { cost: true },
-    }),
-    prisma.contract.findMany({
-      where: { tenantId, unitId: { in: unitIds }, status: "ACTIVE" },
-      select: { monthlyAmount: true },
+      select: { paidAmount: true, totalAmount: true },
     }),
   ]);
 
-  return computeRoi(payments, maintenances, activeContracts, period);
-}
-
-// ============================================================================
-// KPI 9 — Tasa de renovación
-// ============================================================================
-
-async function kpiRenewalRate(
-  tenantId: string,
-  unitIds: string[],
-  period: KpiPeriod,
-): Promise<KpiValue | null> {
-  if (unitIds.length === 0) return null;
-
-  const expired = await prisma.contract.findMany({
-    where: {
-      tenantId,
-      unitId: { in: unitIds },
-      status: { in: ["EXPIRED", "TERMINATED"] },
-      endDate: { gte: period.start, lt: period.end },
-    },
-    select: { unitId: true, endDate: true },
-  });
-
-  const window = renewalCandidateWindow(expired);
-  if (!window) return null;
-
-  const renewals = await prisma.contract.findMany({
-    where: {
-      tenantId,
-      unitId: { in: unitIds },
-      startDate: { gte: window.start, lte: window.end },
-      status: { in: ["ACTIVE", "EXPIRED", "TERMINATED"] },
-    },
-    select: { unitId: true, startDate: true },
-  });
-
-  return computeRenewalRate(expired, renewals);
-}
-
-// ============================================================================
-// KPI 10 — Tiempo promedio de resolución
-// ============================================================================
-
-async function kpiAvgResolutionDays(
-  tenantId: string,
-  propertyIds: string[],
-  period: KpiPeriod,
-): Promise<KpiValue | null> {
-  if (propertyIds.length === 0) return null;
-
-  const maintenances = await prisma.maintenance.findMany({
-    where: {
-      tenantId,
-      propertyId: { in: propertyIds },
-      status: "COMPLETED",
-      completedDate: { gte: period.start, lt: period.end },
-    },
-    select: { createdAt: true, completedDate: true },
-  });
-
-  return computeAvgResolutionDays(maintenances);
+  const predial = cadastral.reduce((s, c) => s.plus(dec(c.paidAmount ?? c.totalAmount)), ZERO);
+  return dec(expenses._sum.amount).plus(predial);
 }
 
 // ============================================================================
@@ -353,7 +216,7 @@ export async function getKpiSet(
   const scopeKey = scope.type === "tenant" ? "tenant" : `${scope.type}:${scope.id}`;
   return unstable_cache(
     () => computeKpiSet(tenantId, scope, year, month),
-    ["kpi-set", tenantId, scopeKey, String(year), String(month ?? "")],
+    ["kpi-set-v2", tenantId, scopeKey, String(year), String(month ?? "")],
     { revalidate: 300, tags: [`kpi-${tenantId}`] },
   )();
 }
@@ -364,47 +227,76 @@ async function computeKpiSet(
   year: number,
   month?: number,
 ): Promise<KpiSet> {
-  const { propertyIds, unitIds, totalAreaM2 } = await resolveScopeIds(tenantId, scope);
+  const ids = await resolveScopeIds(tenantId, scope);
   const period = buildPeriod(year, month);
   const isUnit = scope.type === "unit";
 
-  const safe = <T,>(p: Promise<T | null>): Promise<T | null> =>
-    p.catch((e) => { console.error("[kpi-queries]", e); return null; });
+  const safe = async <T,>(label: string, fn: () => Promise<T>, fallback: T): Promise<T> => {
+    try {
+      return await fn();
+    } catch (e) {
+      console.error(`[kpi-queries] ${label}`, e);
+      return fallback;
+    }
+  };
 
-  const [
-    occupancyRate,
-    avgVacancyDays,
-    mrr,
-    collectionRate,
-    overdueRate,
-    tenantTurnover,
-    maintenanceCostPerSqm,
-    roi,
-    renewalRate,
-    avgResolutionDays,
-  ] = await Promise.all([
-    isUnit ? Promise.resolve(null) : safe(kpiOccupancyRate(tenantId, unitIds)),
-    safe(kpiAvgVacancyDays(tenantId, unitIds, period)),
-    safe(kpiMrr(tenantId, unitIds)),
-    safe(kpiCollectionRate(tenantId, unitIds, period)),
-    safe(kpiOverdueRate(tenantId, unitIds, period)),
-    isUnit ? Promise.resolve(null) : safe(kpiTenantTurnover(tenantId, unitIds, period)),
-    isUnit ? Promise.resolve(null) : safe(kpiMaintenanceCostPerSqm(tenantId, propertyIds, totalAreaM2, period)),
-    safe(kpiRoi(tenantId, unitIds, propertyIds, period)),
-    safe(kpiRenewalRate(tenantId, unitIds, period)),
-    isUnit ? Promise.resolve(null) : safe(kpiAvgResolutionDays(tenantId, propertyIds, period)),
+  const [contracts, payments, dueRents, maintenance, propertyExpenses] = await Promise.all([
+    safe("contracts", () => loadTenancyContracts(tenantId, ids.unitIds), []),
+    safe("payments", () => loadPeriodPayments(tenantId, ids.unitIds, period), []),
+    safe("rents", () => loadDueRents(tenantId, ids.unitIds, period), []),
+    safe("maintenance", () => loadCompletedMaintenance(tenantId, scope, ids, period), []),
+    safe("expenses", () => loadPropertyExpenses(tenantId, scope, ids, period), ZERO),
   ]);
 
+  // Renta contratada vigente al corte (endDate es la medianoche del último día).
+  const at = snapshotAt(period);
+  const contractedNow = await safe(
+    "currentContracts",
+    () =>
+      ids.unitIds.length === 0
+        ? Promise.resolve([])
+        : prisma.contract.findMany({
+            where: {
+              tenantId,
+              unitId: { in: ids.unitIds },
+              status: { in: SIGNED_CONTRACT_STATUSES },
+              startDate: { lte: at },
+              endDate: { gte: new Date(at.getTime() - 86_400_000) },
+            },
+            select: { monthlyAmount: true },
+          }),
+    [],
+  );
+
+  const ownerMaintenance = maintenance.filter((m) => m.responsibility !== "LESSEE");
+  const maintenanceCost = ownerMaintenance.reduce((s, m) => s.plus(dec(m.cost)), ZERO);
+  const income = sumMoney(payments);
+
+  const newContracts = contracts.filter(
+    (c) =>
+      c.status !== "DRAFT" &&
+      c.startDate.getTime() >= period.start.getTime() &&
+      c.startDate.getTime() < period.cutoff.getTime(),
+  );
+  const prevContracts = contracts
+    .filter((c) => c.status !== "DRAFT" && c.status !== "ACTIVE" && c.status !== "PENDING_RENEWAL")
+    .sort((a, b) => b.endDate.getTime() - a.endDate.getTime());
+
   return {
-    occupancyRate,
-    avgVacancyDays,
-    mrr,
-    collectionRate,
-    overdueRate,
-    tenantTurnover,
-    maintenanceCostPerSqm,
-    roi,
-    renewalRate,
-    avgResolutionDays,
+    occupancyRate: isUnit ? null : computeOccupancyRate(ids.countableUnitIds, contracts, at),
+    avgVacancyDays: computeAvgVacancyDays(newContracts, prevContracts),
+    mrr: computeMrr(payments, contractedNow, period),
+    collectionRate: computeCollectionRate(dueRents),
+    overdueRate: computeOverdueRate(dueRents),
+    tenantTurnover: isUnit ? null : computeTenantTurnover(contracts, period),
+    maintenanceCostPerSqm: isUnit
+      ? null
+      : computeMaintenanceCostPerSqm(
+          ownerMaintenance.filter((m) => m.cost !== null),
+          ids.totalAreaM2,
+        ),
+    roi: computeRoi(income, propertyExpenses.plus(maintenanceCost)),
+    renewalRate: computeRenewalRate(contracts, period),
+    avgResolutionDays: isUnit ? null : computeAvgResolutionDays(maintenance),
   };
 }

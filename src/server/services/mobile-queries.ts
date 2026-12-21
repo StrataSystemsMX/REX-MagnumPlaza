@@ -16,6 +16,7 @@ import {
   shortPropertyName,
 } from "@/shared/mobile/format";
 import type { ReminderLevel } from "@/server/pdf/template-config";
+import { CURRENT_CONTRACT_STATUSES } from "@/shared/constants/contract-statuses";
 
 // Queries de la vista móvil (Rex iOS). Devuelven datos ya serializados
 // (number / ISO string) para pasarlos tal cual a Client Components.
@@ -275,7 +276,7 @@ export async function getMobileLessees(): Promise<MobileLesseeListItem[]> {
       id: true,
       legalName: true,
       contracts: {
-        where: { status: "ACTIVE" },
+        where: { status: { in: CURRENT_CONTRACT_STATUSES } },
         select: {
           unit: { select: { code: true, property: { select: { name: true } } } },
           rents: { where: { period }, select: { status: true } },
@@ -661,7 +662,8 @@ export async function getMobileDashboardData(params: {
           select: {
             status: true,
             contracts: {
-              where: { status: "ACTIVE" },
+              where: { status: { in: CURRENT_CONTRACT_STATUSES } },
+              orderBy: { startDate: "asc" },
               take: 1,
               select: {
                 monthlyAmount: true,

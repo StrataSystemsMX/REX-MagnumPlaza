@@ -1,15 +1,30 @@
 import { Prisma } from "@/generated/prisma/client";
+import type { ContractStatus } from "@/generated/prisma/enums";
+import { formatMXN, formatMXNCompact } from "@/shared/format-currency";
 
 export const ZERO = new Prisma.Decimal(0);
 
 export const dec = (v: Prisma.Decimal | number | string | null | undefined): Prisma.Decimal =>
   v === null || v === undefined ? ZERO : new Prisma.Decimal(v);
 
-export const MXN = new Intl.NumberFormat("es-MX", {
-  style: "currency",
-  currency: "MXN",
-  maximumFractionDigits: 0,
-});
+const MS_PER_DAY = 24 * 60 * 60 * 1000;
+
+/**
+ * Funciones puras de los 10 KPIs ejecutivos (dashboard, /reportes y detalle de
+ * inmueble). Definiciones acordadas con Leo el 2026-12-06 (lista sugerida al
+ * cliente):
+ *  - Ingreso mensual = lo COBRADO en el periodo (promedio mensual en vista
+ *    anual); lo contratado va como detalle.
+ *  - Cobranza = % del monto vencido en el periodo que ya se cobró; la
+ *    puntualidad (pagadas a tiempo) va como detalle.
+ *  - Rentabilidad = (cobrado − egresos de los inmuebles) / cobrado. Egresos =
+ *    egresos ligados al inmueble + mantenimiento completado a cargo del dueño +
+ *    predial pagado.
+ *  - Resolución = solo mantenimientos (no existe módulo de quejas).
+ *
+ * Ninguna depende de `Rent.status` (que solo avanza con el cron): todo se
+ * calcula con montos y fechas.
+ */
 
 // ============================================================================
 // Tipos públicos
@@ -43,14 +58,18 @@ export interface KpiSet {
   avgResolutionDays: KpiValue | null;
 }
 
+type Money = Prisma.Decimal | number | string;
+
+const plural = (n: number, one: string, many: string) => (n === 1 ? one : many);
+
 // ============================================================================
-// Period helper — all KPIs use this for consistent date ranges. Pura.
+// Periodo — todos los KPIs usan el mismo rango. Pura.
 // ============================================================================
 
 export interface KpiPeriod {
   start: Date; // inclusive
   end: Date; // exclusive
-  cutoff: Date; // min(now, end) — for "up to today" queries
+  cutoff: Date; // min(now, end) — "hasta hoy"
 }
 
 export function buildPeriod(year: number, month?: number, now: Date = new Date()): KpiPeriod {
@@ -63,21 +82,68 @@ export function buildPeriod(year: number, month?: number, now: Date = new Date()
   return { start, end, cutoff: now < end ? now : end };
 }
 
+/** Medianoche UTC del corte: las rentas que vencen ese día aún no cuentan como vencidas. */
+export function dueCutoff(period: KpiPeriod): Date {
+  const c = period.cutoff;
+  return new Date(Date.UTC(c.getUTCFullYear(), c.getUTCMonth(), c.getUTCDate()));
+}
+
+/** Instante para fotos de estado (ocupación): el corte, o el último instante del periodo. */
+export function snapshotAt(period: KpiPeriod): Date {
+  return period.cutoff < period.end ? period.cutoff : new Date(period.end.getTime() - 1);
+}
+
+/** Meses calendario del periodo transcurridos hasta el corte (mínimo 1). */
+export function monthsElapsed(period: KpiPeriod): number {
+  if (period.cutoff <= period.start) return 1;
+  const last = snapshotAt(period);
+  const months =
+    (last.getUTCFullYear() - period.start.getUTCFullYear()) * 12 +
+    (last.getUTCMonth() - period.start.getUTCMonth()) +
+    1;
+  return Math.max(1, months);
+}
+
 // ============================================================================
-// KPI 1 — Tasa de ocupación
+// KPI 1 — Tasa de ocupación (foto al corte)
 // ============================================================================
 
-export function computeOccupancyRate(units: { status: string }[]): KpiValue | null {
-  const total = units.length;
+export interface OccupancyContract {
+  unitId: string;
+  status: ContractStatus;
+  startDate: Date;
+  endDate: Date;
+}
+
+/**
+ * Un local está ocupado en `at` si tiene un contrato firmado que lo cubre, o
+ * uno pendiente de renovación (el inquilino sigue ahí aunque ya pasó su fin).
+ */
+export function isUnitOccupiedAt(contracts: ReadonlyArray<OccupancyContract>, at: Date): boolean {
+  return contracts.some((c) => {
+    if (c.status === "DRAFT" || c.status === "CANCELLED") return false;
+    if (c.startDate.getTime() > at.getTime()) return false;
+    return c.status === "PENDING_RENEWAL" || c.endDate.getTime() >= at.getTime() - MS_PER_DAY;
+  });
+}
+
+export function computeOccupancyRate(
+  unitIds: ReadonlyArray<string>,
+  contracts: ReadonlyArray<OccupancyContract>,
+  at: Date,
+): KpiValue | null {
+  const total = unitIds.length;
   if (total === 0) return null;
 
-  const rented = units.filter((u) => u.status === "RENTADA").length;
+  const byUnit = new Map<string, OccupancyContract[]>();
+  for (const c of contracts) byUnit.set(c.unitId, [...(byUnit.get(c.unitId) ?? []), c]);
+  const rented = unitIds.filter((id) => isUnitOccupiedAt(byUnit.get(id) ?? [], at)).length;
   const rate = rented / total;
 
   return {
     raw: rate * 100,
     formatted: `${Math.round(rate * 100)}%`,
-    detail: `${rented} de ${total} locales rentados`,
+    detail: `${rented} de ${total} ${plural(total, "local rentado", "locales rentados")}`,
     status: rate >= 0.8 ? "good" : rate >= 0.6 ? "warning" : "bad",
   };
 }
@@ -88,59 +154,82 @@ export function computeOccupancyRate(units: { status: string }[]): KpiValue | nu
 
 export interface VacancyNewContract {
   unitId: string;
+  lesseeId: string;
   startDate: Date;
 }
 
 export interface VacancyPrevContract {
   unitId: string;
+  lesseeId: string;
   endDate: Date;
 }
 
+/**
+ * Días sin inquilino entre el fin del contrato anterior y el inicio del nuevo,
+ * en el mismo local. Las renovaciones (mismo inquilino) no son vacancia.
+ * `prevContracts` debe venir ordenado por endDate descendente.
+ */
 export function computeAvgVacancyDays(
-  newContracts: VacancyNewContract[],
-  prevContracts: VacancyPrevContract[],
+  newContracts: ReadonlyArray<VacancyNewContract>,
+  prevContracts: ReadonlyArray<VacancyPrevContract>,
 ): KpiValue | null {
   if (newContracts.length === 0) return null;
 
   const gaps: number[] = [];
   for (const nc of newContracts) {
-    const prev = prevContracts.find((pc) => pc.unitId === nc.unitId && pc.endDate <= nc.startDate);
-    if (!prev) continue;
-    const gap = Math.floor(
-      (nc.startDate.getTime() - prev.endDate.getTime()) / (1000 * 60 * 60 * 24),
+    const prev = prevContracts.find(
+      (pc) => pc.unitId === nc.unitId && pc.endDate.getTime() <= nc.startDate.getTime(),
     );
+    if (!prev || prev.lesseeId === nc.lesseeId) continue;
+    const gap = Math.floor((nc.startDate.getTime() - prev.endDate.getTime()) / MS_PER_DAY);
     if (gap >= 0 && gap < 730) gaps.push(gap);
   }
 
   if (gaps.length === 0) return null;
 
-  const avg = gaps.reduce((a, b) => a + b, 0) / gaps.length;
-  const rounded = Math.round(avg);
+  const rounded = Math.round(gaps.reduce((a, b) => a + b, 0) / gaps.length);
 
   return {
     raw: rounded,
     formatted: `${rounded} días`,
-    detail: `Promedio de ${gaps.length} transiciones`,
+    detail: `Promedio de ${gaps.length} ${plural(gaps.length, "cambio de inquilino", "cambios de inquilino")}`,
     status: rounded <= 30 ? "good" : rounded <= 90 ? "warning" : "bad",
   };
 }
 
 // ============================================================================
-// KPI 3 — MRR
+// KPI 3 — Ingreso mensual (cobrado)
 // ============================================================================
 
-export function computeMrr(
-  contracts: { monthlyAmount: Prisma.Decimal | number | string }[],
-): KpiValue | null {
-  if (contracts.length === 0) return null;
+export function sumMoney(rows: ReadonlyArray<{ amount: Money }>): Prisma.Decimal {
+  return rows.reduce((sum, r) => sum.plus(dec(r.amount)), ZERO);
+}
 
-  const total = contracts.reduce((sum, c) => sum.plus(dec(c.monthlyAmount)), ZERO);
-  const num = total.toNumber();
+/**
+ * Promedio mensual cobrado en el periodo (en vista mensual: lo cobrado en el
+ * mes). Detalle: total cobrado y renta contratada vigente.
+ */
+export function computeMrr(
+  payments: ReadonlyArray<{ amount: Money }>,
+  currentContracts: ReadonlyArray<{ monthlyAmount: Money }>,
+  period: KpiPeriod,
+): KpiValue | null {
+  const contracted = currentContracts.reduce((s, c) => s.plus(dec(c.monthlyAmount)), ZERO);
+  if (payments.length === 0 && contracted.lte(ZERO)) return null;
+
+  const total = sumMoney(payments);
+  const months = monthsElapsed(period);
+  const avg = total.div(months).toNumber();
+
+  const parts: string[] = [];
+  if (months > 1) parts.push(`Total ${formatMXNCompact(total.toNumber())} en ${months} meses`);
+  parts.push(`contratado ${formatMXNCompact(contracted.toNumber())}/mes`);
+  const detail = parts.join(" · ");
 
   return {
-    raw: num,
-    formatted: MXN.format(num),
-    detail: `${contracts.length} contrato${contracts.length !== 1 ? "s" : ""} activo${contracts.length !== 1 ? "s" : ""}`,
+    raw: avg,
+    formatted: formatMXN(avg),
+    detail: detail.charAt(0).toUpperCase() + detail.slice(1),
     status: "neutral",
   };
 }
@@ -149,16 +238,54 @@ export function computeMrr(
 // KPI 4 — Índice de cobranza
 // ============================================================================
 
-export function computeCollectionRate(rents: { status: string }[]): KpiValue | null {
-  if (rents.length === 0) return null;
+export interface CollectionRent {
+  amountDue: Money;
+  amountPaid: Money;
+  amountWaived: Money;
+  dueDate: Date;
+  payments: ReadonlyArray<{ amount: Money; paymentDate: Date }>;
+}
 
-  const paid = rents.filter((r) => r.status === "PAID").length;
-  const rate = paid / rents.length;
+/** Monto exigible de la renta: lo debido menos lo condonado. */
+function netDue(r: Pick<CollectionRent, "amountDue" | "amountWaived">): Prisma.Decimal {
+  const v = dec(r.amountDue).minus(dec(r.amountWaived));
+  return v.gt(ZERO) ? v : ZERO;
+}
+
+/**
+ * Se pagó a tiempo si lo cobrado sin contar pagos posteriores al vencimiento
+ * cubre el monto exigible. Así, los meses pagados por adelantado (que nacen
+ * pagados, sin Payment) cuentan como puntuales.
+ */
+export function isPaidOnTime(r: CollectionRent): boolean {
+  const late = r.payments
+    .filter((p) => p.paymentDate.getTime() > r.dueDate.getTime())
+    .reduce((s, p) => s.plus(dec(p.amount)), ZERO);
+  return dec(r.amountPaid).minus(late).gte(netDue(r));
+}
+
+/** % del monto vencido en el periodo que ya se cobró (montos, no conteo de rentas). */
+export function computeCollectionRate(rents: ReadonlyArray<CollectionRent>): KpiValue | null {
+  const billable = rents.filter((r) => netDue(r).gt(ZERO));
+  if (billable.length === 0) return null;
+
+  let due = ZERO;
+  let collected = ZERO;
+  let onTime = 0;
+  for (const r of billable) {
+    const d = netDue(r);
+    const paid = dec(r.amountPaid);
+    due = due.plus(d);
+    collected = collected.plus(paid.gt(d) ? d : paid);
+    if (isPaidOnTime(r)) onTime += 1;
+  }
+
+  const rate = collected.div(due).toNumber();
 
   return {
     raw: rate * 100,
     formatted: `${Math.round(rate * 100)}%`,
-    detail: `${paid} de ${rents.length} rentas cobradas`,
+    detail: `${onTime} de ${billable.length} ${plural(billable.length, "renta pagada", "rentas pagadas")} a tiempo`,
     status: rate >= 0.9 ? "good" : rate >= 0.75 ? "warning" : "bad",
   };
 }
@@ -167,54 +294,105 @@ export function computeCollectionRate(rents: { status: string }[]): KpiValue | n
 // KPI 5 — Cartera vencida %
 // ============================================================================
 
+/** Saldo vencido (principal, sin intereses) / monto exigible de las rentas ya vencidas del periodo. */
 export function computeOverdueRate(
-  rents: {
-    amountDue: Prisma.Decimal | number | string;
-    amountPaid: Prisma.Decimal | number | string;
-    status: string;
-  }[],
+  rents: ReadonlyArray<Pick<CollectionRent, "amountDue" | "amountPaid" | "amountWaived">>,
 ): KpiValue | null {
-  if (rents.length === 0) return null;
-
-  let totalBilled = ZERO;
-  let totalOverdue = ZERO;
-
+  let billed = ZERO;
+  let overdue = ZERO;
   for (const r of rents) {
-    const due = dec(r.amountDue);
-    const paid = dec(r.amountPaid);
-    totalBilled = totalBilled.plus(due);
-    if (["OVERDUE_1M", "OVERDUE_2M", "OVERDUE_3M", "DUE"].includes(r.status)) {
-      const balance = due.minus(paid);
-      totalOverdue = totalOverdue.plus(balance.gt(ZERO) ? balance : ZERO);
-    }
+    const d = netDue(r);
+    billed = billed.plus(d);
+    const balance = d.minus(dec(r.amountPaid));
+    if (balance.gt(ZERO)) overdue = overdue.plus(balance);
   }
+  if (billed.lte(ZERO)) return null;
 
-  if (totalBilled.lte(ZERO)) return null;
-
-  const rate = totalOverdue.div(totalBilled).toNumber();
+  const rate = overdue.div(billed).toNumber();
 
   return {
     raw: rate * 100,
     formatted: `${(rate * 100).toFixed(1)}%`,
-    detail: `${MXN.format(totalOverdue.toNumber())} vencido`,
+    detail: `${formatMXN(overdue.toNumber())} vencido`,
     status: rate <= 0.05 ? "good" : rate <= 0.15 ? "warning" : "bad",
   };
+}
+
+// ============================================================================
+// Continuidad de inquilinos (rotación y renovaciones)
+// ============================================================================
+
+export interface TenancyContract {
+  id: string;
+  unitId: string;
+  lesseeId: string;
+  status: ContractStatus;
+  startDate: Date;
+  endDate: Date;
+}
+
+/** Ventana en la que un contrato nuevo del mismo inquilino cuenta como renovación. */
+const RENEWAL_BEFORE_DAYS = 60;
+const RENEWAL_AFTER_DAYS = 45;
+
+/** El mismo inquilino siguió en el mismo local con otro contrato que arranca cerca del fin. */
+export function hasRenewal(
+  contract: TenancyContract,
+  all: ReadonlyArray<TenancyContract>,
+  opts: { includeDrafts?: boolean } = {},
+): boolean {
+  const from = contract.endDate.getTime() - RENEWAL_BEFORE_DAYS * MS_PER_DAY;
+  const to = contract.endDate.getTime() + RENEWAL_AFTER_DAYS * MS_PER_DAY;
+  return all.some(
+    (o) =>
+      o.id !== contract.id &&
+      o.unitId === contract.unitId &&
+      o.lesseeId === contract.lesseeId &&
+      o.status !== "CANCELLED" &&
+      (opts.includeDrafts || o.status !== "DRAFT") &&
+      o.startDate.getTime() > contract.startDate.getTime() &&
+      o.startDate.getTime() >= from &&
+      o.startDate.getTime() <= to,
+  );
 }
 
 // ============================================================================
 // KPI 6 — Rotación de inquilinos
 // ============================================================================
 
-export function computeTenantTurnover(ended: number, active: number): KpiValue | null {
-  const base = active + ended;
+/**
+ * % de inquilinos que salieron en el periodo: contratos vencidos o terminados
+ * cuyo inquilino no siguió en el local (una renovación no es salida). Base:
+ * pares local–inquilino con contrato en algún momento del periodo.
+ */
+export function computeTenantTurnover(
+  contracts: ReadonlyArray<TenancyContract>,
+  period: KpiPeriod,
+): KpiValue | null {
+  const inPeriod = contracts.filter(
+    (c) =>
+      c.status !== "DRAFT" &&
+      c.status !== "CANCELLED" &&
+      c.startDate.getTime() < period.cutoff.getTime() &&
+      c.endDate.getTime() >= period.start.getTime(),
+  );
+  const base = new Set(inPeriod.map((c) => `${c.unitId}:${c.lesseeId}`)).size;
   if (base === 0) return null;
 
-  const rate = ended / base;
+  const exits = inPeriod.filter(
+    (c) =>
+      (c.status === "EXPIRED" || c.status === "TERMINATED") &&
+      c.endDate.getTime() >= period.start.getTime() &&
+      c.endDate.getTime() < period.cutoff.getTime() &&
+      !hasRenewal(c, contracts, { includeDrafts: true }),
+  ).length;
+
+  const rate = exits / base;
 
   return {
     raw: rate * 100,
     formatted: `${Math.round(rate * 100)}%`,
-    detail: `${ended} inquilino${ended !== 1 ? "s" : ""} salieron`,
+    detail: `${exits} ${plural(exits, "inquilino salió", "inquilinos salieron")} de ${base}`,
     status: rate <= 0.2 ? "good" : rate <= 0.4 ? "warning" : "bad",
   };
 }
@@ -224,7 +402,7 @@ export function computeTenantTurnover(ended: number, active: number): KpiValue |
 // ============================================================================
 
 export function computeMaintenanceCostPerSqm(
-  maintenances: { cost: Prisma.Decimal | number | string | null }[],
+  maintenances: ReadonlyArray<{ cost: Money | null }>,
   totalAreaM2: number,
 ): KpiValue | null {
   if (totalAreaM2 <= 0 || maintenances.length === 0) return null;
@@ -234,38 +412,30 @@ export function computeMaintenanceCostPerSqm(
 
   return {
     raw: perSqm,
-    formatted: `${MXN.format(perSqm)}/m²`,
-    detail: `${MXN.format(totalCost.toNumber())} total · ${Math.round(totalAreaM2)} m²`,
+    formatted: `${formatMXN(perSqm)}/m²`,
+    detail: `${formatMXN(totalCost.toNumber())} total · ${Math.round(totalAreaM2)} m²`,
     status: perSqm <= 50 ? "good" : perSqm <= 150 ? "warning" : "bad",
   };
 }
 
 // ============================================================================
-// KPI 8 — Rentabilidad (ROI)
+// KPI 8 — Rentabilidad (margen operativo de los inmuebles)
 // ============================================================================
 
-export function computeRoi(
-  payments: { amount: Prisma.Decimal | number | string }[],
-  maintenances: { cost: Prisma.Decimal | number | string | null }[],
-  activeContracts: { monthlyAmount: Prisma.Decimal | number | string }[],
-  period: KpiPeriod,
-): KpiValue | null {
-  const income = payments.reduce((sum, p) => sum.plus(dec(p.amount)), ZERO);
-  const expenses = maintenances.reduce((sum, m) => sum.plus(dec(m.cost)), ZERO);
-  const msElapsed = period.cutoff.getTime() - period.start.getTime();
-  const monthsElapsed = Math.max(1, msElapsed / (1000 * 60 * 60 * 24 * 30.44));
-  const mrr = activeContracts.reduce((sum, c) => sum.plus(dec(c.monthlyAmount)), ZERO);
-  const expectedIncome = mrr.times(monthsElapsed);
+/**
+ * (cobrado − egresos) / cobrado. Umbrales (sin validar con el cliente):
+ * ≥ 60% verde, ≥ 40% amarillo.
+ */
+export function computeRoi(income: Prisma.Decimal, expenses: Prisma.Decimal): KpiValue | null {
+  if (income.lte(ZERO)) return null;
 
-  if (expectedIncome.lte(ZERO)) return null;
-
-  const roi = income.minus(expenses).div(expectedIncome).toNumber();
+  const margin = income.minus(expenses).div(income).toNumber();
 
   return {
-    raw: roi * 100,
-    formatted: `${Math.round(roi * 100)}%`,
-    detail: `${MXN.format(income.toNumber())} ingresos · ${MXN.format(expenses.toNumber())} gastos`,
-    status: roi >= 0.85 ? "good" : roi >= 0.7 ? "warning" : "bad",
+    raw: margin * 100,
+    formatted: `${Math.round(margin * 100)}%`,
+    detail: `${formatMXNCompact(income.toNumber())} cobrado · ${formatMXNCompact(expenses.toNumber())} egresos`,
+    status: margin >= 0.6 ? "good" : margin >= 0.4 ? "warning" : "bad",
   };
 }
 
@@ -273,47 +443,42 @@ export function computeRoi(
 // KPI 9 — Tasa de renovación
 // ============================================================================
 
-export interface ExpiredContract {
-  unitId: string;
-  endDate: Date;
-}
-
-export interface RenewalCandidate {
-  unitId: string;
-  startDate: Date;
-}
-
+/**
+ * De los contratos que llegaron a su fin en el periodo (sin contar
+ * terminaciones anticipadas), % que el mismo inquilino renovó. Los que siguen
+ * pendientes de renovación sin decisión no cuentan todavía.
+ */
 export function computeRenewalRate(
-  expired: ExpiredContract[],
-  renewals: RenewalCandidate[],
+  contracts: ReadonlyArray<TenancyContract>,
+  period: KpiPeriod,
 ): KpiValue | null {
-  if (expired.length === 0) return null;
+  const ended = contracts.filter(
+    (c) =>
+      (c.status === "EXPIRED" || c.status === "PENDING_RENEWAL" || c.status === "ACTIVE") &&
+      c.endDate.getTime() >= period.start.getTime() &&
+      c.endDate.getTime() < period.cutoff.getTime(),
+  );
 
   let renewed = 0;
-  for (const ex of expired) {
-    const w = new Date(ex.endDate.getTime() + 45 * 24 * 60 * 60 * 1000);
-    if (renewals.some((r) => r.unitId === ex.unitId && r.startDate >= ex.endDate && r.startDate <= w)) {
-      renewed++;
+  let decided = 0;
+  for (const c of ended) {
+    if (hasRenewal(c, contracts)) {
+      renewed += 1;
+      decided += 1;
+    } else if (c.status === "EXPIRED") {
+      decided += 1;
     }
   }
+  if (decided === 0) return null;
 
-  const rate = renewed / expired.length;
+  const rate = renewed / decided;
 
   return {
     raw: rate * 100,
     formatted: `${Math.round(rate * 100)}%`,
-    detail: `${renewed} de ${expired.length} contratos renovados`,
+    detail: `${renewed} de ${decided} ${plural(decided, "contrato renovado", "contratos renovados")}`,
     status: rate >= 0.8 ? "good" : rate >= 0.6 ? "warning" : "bad",
   };
-}
-
-/** Ventana [earliestEnd, latestEnd + 45 días] usada para acotar la query de renovaciones candidatas. */
-export function renewalCandidateWindow(expired: ExpiredContract[]): { start: Date; end: Date } | null {
-  if (expired.length === 0) return null;
-  const first = expired[0]!;
-  const earliestEnd = expired.reduce((min, c) => (c.endDate < min ? c.endDate : min), first.endDate);
-  const latestEnd = expired.reduce((max, c) => (c.endDate > max ? c.endDate : max), first.endDate);
-  return { start: earliestEnd, end: new Date(latestEnd.getTime() + 45 * 24 * 60 * 60 * 1000) };
 }
 
 // ============================================================================
@@ -321,23 +486,22 @@ export function renewalCandidateWindow(expired: ExpiredContract[]): { start: Dat
 // ============================================================================
 
 export function computeAvgResolutionDays(
-  maintenances: { createdAt: Date; completedDate: Date | null }[],
+  maintenances: ReadonlyArray<{ createdAt: Date; completedDate: Date | null }>,
 ): KpiValue | null {
   const days = maintenances
     .filter((m): m is typeof m & { completedDate: Date } => m.completedDate !== null)
     .map((m) =>
-      Math.max(0, Math.floor((m.completedDate.getTime() - m.createdAt.getTime()) / (1000 * 60 * 60 * 24))),
+      Math.max(0, Math.floor((m.completedDate.getTime() - m.createdAt.getTime()) / MS_PER_DAY)),
     );
 
   if (days.length === 0) return null;
 
-  const avg = days.reduce((a, b) => a + b, 0) / days.length;
-  const rounded = Math.round(avg);
+  const rounded = Math.round(days.reduce((a, b) => a + b, 0) / days.length);
 
   return {
     raw: rounded,
     formatted: `${rounded} días`,
-    detail: `${days.length} mantenimiento${days.length !== 1 ? "s" : ""} completado${days.length !== 1 ? "s" : ""}`,
+    detail: `${days.length} ${plural(days.length, "mantenimiento completado", "mantenimientos completados")}`,
     status: rounded <= 7 ? "good" : rounded <= 30 ? "warning" : "bad",
   };
 }
