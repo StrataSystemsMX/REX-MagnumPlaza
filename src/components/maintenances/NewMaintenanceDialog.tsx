@@ -52,15 +52,17 @@ const RESP_LABELS = {
 
 interface Props {
   properties: PropertyForMaintenance[];
+  /** Inmueble preseleccionado (p.ej. desde el detalle del inmueble). */
+  defaultPropertyId?: string;
 }
 
-export function NewMaintenanceDialog({ properties }: Props) {
+export function NewMaintenanceDialog({ properties, defaultPropertyId }: Props) {
   const [open, setOpen] = useState(false);
 
   const form = useForm<CreateMaintenanceInput>({
     resolver: zodResolver(createMaintenanceSchema) as unknown as Resolver<CreateMaintenanceInput>,
     defaultValues: {
-      propertyId: "",
+      propertyId: defaultPropertyId ?? "",
       unitId: null,
       title: "",
       type: "CORRECTIVE",
@@ -84,7 +86,14 @@ export function NewMaintenanceDialog({ properties }: Props) {
       await actionCreateMaintenance(values);
       toast.success("Mantenimiento registrado.");
       setOpen(false);
-      form.reset();
+      form.reset({
+        propertyId: defaultPropertyId ?? "",
+        unitId: null,
+        title: "",
+        type: "CORRECTIVE",
+        responsibility: "OWNER",
+        isRecurring: false,
+      });
     } catch {
       toast.error("Error al registrar el mantenimiento.");
     }

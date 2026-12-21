@@ -1,6 +1,6 @@
 "use server";
 
-import { revalidatePath } from "next/cache";
+import { revalidatePath, revalidateTag } from "next/cache";
 import { requireAuth } from "@/server/auth/get-session";
 import { requirePermission } from "@/server/auth/permissions";
 import { prisma } from "@/server/prisma/client";
@@ -129,7 +129,8 @@ export async function actionCreateUnit(
   });
 
   revalidatePath(`/properties/${data.propertyId}`);
-  revalidatePath("/plazas");
+  revalidatePath("/plazas", "layout");
+  revalidateTag(`kpi-${tenantId}`);
   revalidatePath("/inmuebles");
   return serializeDecimals(unit);
 }
@@ -188,7 +189,8 @@ export async function actionUpdateUnit(
   });
 
   revalidatePath(`/properties/${updated.propertyId}`);
-  revalidatePath("/plazas");
+  revalidatePath("/plazas", "layout");
+  revalidateTag(`kpi-${tenantId}`);
   revalidatePath("/inmuebles");
   return serializeDecimals(updated);
 }
@@ -222,7 +224,8 @@ export async function actionUngroupUnit(childUnitId: string): Promise<void> {
   });
 
   revalidatePath(`/properties/${target.propertyId}`);
-  revalidatePath("/plazas");
+  revalidatePath("/plazas", "layout");
+  revalidateTag(`kpi-${tenantId}`);
   revalidatePath("/inmuebles");
 }
 
@@ -268,7 +271,8 @@ export async function actionEnsureInmuebleUnit(propertyId: string): Promise<stri
   });
 
   await logAudit(tenantId, dbUser.id, "CREATE", unit.id, { auto: true });
-  revalidatePath("/plazas");
+  revalidatePath("/plazas", "layout");
+  revalidateTag(`kpi-${tenantId}`);
 
   return unit.id;
 }
@@ -293,6 +297,7 @@ export async function actionDeleteUnit(id: string): Promise<void> {
   await logAudit(tenantId, dbUser.id, "DELETE", id, { soft: true });
 
   revalidatePath(`/properties/${target.propertyId}`);
-  revalidatePath("/plazas");
+  revalidatePath("/plazas", "layout");
+  revalidateTag(`kpi-${tenantId}`);
   revalidatePath("/inmuebles");
 }

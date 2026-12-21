@@ -6,6 +6,7 @@ import { computeBalance } from "@/server/services/rent-status";
 import { serializeDecimals } from "@/shared/utils/serialize-decimals";
 import { unitCode, unitWithProperty } from "@/shared/i18n/unit-label";
 import type { PaymentMethod, PropertyType, RentStatus } from "@/generated/prisma/enums";
+import { SIGNED_CONTRACT_STATUSES } from "@/shared/constants/contract-statuses";
 
 export { OUTSTANDING_STATUSES };
 
@@ -477,7 +478,9 @@ export async function getMonthlyCollectionsByProperty(period: Date): Promise<Mon
     prisma.contract.findMany({
       where: {
         tenantId,
-        status: "ACTIVE",
+        // Contratos que cubrieron el mes, aunque hoy ya estén vencidos o
+        // terminados: el historial de cobranza no debe perderlos.
+        status: { in: SIGNED_CONTRACT_STATUSES },
         startDate: { lt: periodEnd },
         endDate: { gte: periodStart },
       },

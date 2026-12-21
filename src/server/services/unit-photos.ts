@@ -82,6 +82,7 @@ export async function actionUploadUnitPhoto(
   });
 
   revalidatePath(`/properties/${unit.propertyId}`);
+  revalidatePath("/plazas", "layout");
 
   return { id: doc.id, url: doc.url };
 }
@@ -127,6 +128,7 @@ export async function actionDeleteUnitPhoto(input: {
 
   if (doc.unit?.propertyId) {
     revalidatePath(`/properties/${doc.unit.propertyId}`);
+    revalidatePath("/plazas", "layout");
   }
 }
 
@@ -183,4 +185,5 @@ export async function actionReorderUnitPhotos(input: {
   });
 
   revalidatePath(`/properties/${unit.propertyId}`);
+  revalidatePath("/plazas", "layout");
 }

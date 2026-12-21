@@ -6,6 +6,7 @@ import { requireAuth } from "@/server/auth/get-session";
 import { requirePermission } from "@/server/auth/permissions";
 import { prisma } from "@/server/prisma/client";
 import { logAudit as logAuditCore } from "@/server/services/audit";
+import { syncMaintenanceExpense } from "@/server/services/maintenance-expense-sync";
 import {
   createMaintenanceSchema,
   updateMaintenanceSchema,
@@ -25,16 +26,32 @@ async function logAudit(
   await logAuditCore({ tenantId, userId, action, entityType: "Maintenance", entityId, changes });
 }
 
+/** El local debe ser del mismo tenant e inmueble que el mantenimiento. */
+async function assertUnitInProperty(
+  tenantId: string,
+  propertyId: string,
+  unitId: string | null | undefined,
+): Promise<void> {
+  if (!unitId) return;
+  const unit = await prisma.unit.findFirst({
+    where: { id: unitId, tenantId, propertyId },
+    select: { id: true },
+  });
+  if (!unit) throw new Error("El local no pertenece a este inmueble.");
+}
+
 export async function actionCreateMaintenance(input: CreateMaintenanceInput) {
   const { tenantId, dbUser } = await requireAuth();
   await requirePermission(dbUser.id, "maintenance.create");
 
   const data = createMaintenanceSchema.parse(input);
 
-  const property = await prisma.property.findFirstOrThrow({
+  // Valida que el inmueble (y el local, si viene) pertenezcan al tenant.
+  await prisma.property.findFirstOrThrow({
     where: { id: data.propertyId, tenantId },
-    select: { id: true, name: true, managerEntityId: true },
+    select: { id: true },
   });
+  await assertUnitInProperty(tenantId, data.propertyId, data.unitId);
 
   const maintenance = await prisma.maintenance.create({
     data: {
@@ -54,45 +71,9 @@ export async function actionCreateMaintenance(input: CreateMaintenanceInput) {
     },
   });
 
-  // Refleja el mantenimiento manual como egreso de la razón social que
-  // administra/factura la propiedad. Se enlaza con `[maintenance:<id>]` en
-  // notes para futuras sincronizaciones.
-  if (data.cost !== undefined && data.cost > 0) {
-    const category = await prisma.expenseCategory.findFirst({
-      where: { tenantId, code: "MANTENIMIENTO_PLAZAS" },
-      select: { id: true },
-    });
-
-    if (category) {
-      let unitCode: string | null = null;
-      if (data.unitId) {
-        const unit = await prisma.unit.findFirst({
-          where: { id: data.unitId, tenantId },
-          select: { code: true },
-        });
-        unitCode = unit?.code ?? null;
-      }
-
-      const locator = unitCode
-        ? `${property.name} ${unitCode}`
-        : property.name;
-
-      await prisma.expense.create({
-        data: {
-          tenantId,
-          legalEntityId: property.managerEntityId,
-          categoryId: category.id,
-          propertyId: data.propertyId,
-          amount: new Prisma.Decimal(data.cost),
-          expenseDate: data.scheduledDate ?? new Date(),
-          description: `Mantenimiento: ${data.title} — ${locator}`,
-          vendor: data.vendor ?? null,
-          isPaid: false,
-          notes: `Generado desde mantenimiento [maintenance:${maintenance.id}]`,
-        },
-      });
-    }
-  }
+  // Refleja el mantenimiento como egreso de la razón social que administra el
+  // inmueble (solo si tiene costo a cargo del dueño). Ver maintenance-expense-sync.
+  await syncMaintenanceExpense(tenantId, maintenance.id, dbUser.id);
 
   await logAudit(tenantId, dbUser.id, "CREATE", maintenance.id, {
     title: data.title,
@@ -102,6 +83,7 @@ export async function actionCreateMaintenance(input: CreateMaintenanceInput) {
 
   revalidatePath("/mantenimientos");
   revalidatePath("/egresos");
+  revalidatePath("/plazas", "layout");
   revalidateTag(`kpi-${tenantId}`);
   return maintenance;
 }
@@ -121,6 +103,7 @@ export async function actionUpdateMaintenance(input: UpdateMaintenanceInput) {
     where: { id: data.propertyId, tenantId },
     select: { id: true },
   });
+  await assertUnitInProperty(tenantId, data.propertyId, data.unitId);
 
   // Si se pasa a COMPLETED y no tenía fecha, ponemos hoy. Si se cambia a un
   // estado distinto de COMPLETED, limpiamos la fecha.
@@ -155,7 +138,12 @@ export async function actionUpdateMaintenance(input: UpdateMaintenanceInput) {
     newStatus: data.status,
   });
 
+  // Costo, inmueble o estado pudieron cambiar: mantener el egreso ligado al día.
+  await syncMaintenanceExpense(tenantId, existing.id, dbUser.id);
+
   revalidatePath("/mantenimientos");
+  revalidatePath("/egresos");
+  revalidatePath("/plazas", "layout");
   revalidateTag(`kpi-${tenantId}`);
   return updated;
 }
@@ -188,7 +176,12 @@ export async function actionUpdateMaintenanceStatus(input: UpdateMaintenanceStat
     newStatus: data.status,
   });
 
+  // Costo, inmueble o estado pudieron cambiar: mantener el egreso ligado al día.
+  await syncMaintenanceExpense(tenantId, existing.id, dbUser.id);
+
   revalidatePath("/mantenimientos");
+  revalidatePath("/egresos");
+  revalidatePath("/plazas", "layout");
   revalidateTag(`kpi-${tenantId}`);
   return updated;
 }

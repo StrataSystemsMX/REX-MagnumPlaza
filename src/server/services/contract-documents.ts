@@ -83,6 +83,7 @@ export async function actionUploadContractDocument(
 
   revalidatePath(`/contracts/${contractId}`);
   revalidatePath("/contracts");
+  revalidatePath("/plazas", "layout");
 
   return doc;
 }
@@ -124,4 +125,5 @@ export async function actionDeleteContractDocument(input: {
 
   if (doc.contractId) revalidatePath(`/contracts/${doc.contractId}`);
   revalidatePath("/contracts");
+  revalidatePath("/plazas", "layout");
 }

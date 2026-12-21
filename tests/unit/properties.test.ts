@@ -24,6 +24,7 @@ const userRoleMock = { findFirst: vi.fn() };
 
 vi.mock("next/cache", () => ({
   revalidatePath: (...args: unknown[]) => mockRevalidatePath(...args),
+  revalidateTag: vi.fn(),
 }));
 
 vi.mock("@/server/auth/get-session", () => ({
@@ -185,7 +186,7 @@ describe("actionCreateProperty", () => {
       action: "CREATE",
     });
 
-    expect(mockRevalidatePath).toHaveBeenCalledWith("/plazas");
+    expect(mockRevalidatePath).toHaveBeenCalledWith("/plazas", "layout");
     expect(mockRevalidatePath).toHaveBeenCalledWith("/inmuebles");
   });
 });

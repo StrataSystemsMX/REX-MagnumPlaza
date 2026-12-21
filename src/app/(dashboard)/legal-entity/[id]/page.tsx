@@ -342,7 +342,7 @@ export default async function LegalEntityPage({ params, searchParams }: PageProp
                     <TableRow key={row.propertyId}>
                       <TableCell>
                         <Link
-                          href={`/reportes/inmueble/${row.propertyId}?year=${data.year}&from=${data.id}`}
+                          href={`/plazas/${row.propertyId}?year=${data.year}&from=${data.id}`}
                           className="hover:underline"
                         >
                           {row.propertyName}
@@ -411,7 +411,7 @@ export default async function LegalEntityPage({ params, searchParams }: PageProp
                   <TableRow key={p.id}>
                     <TableCell>
                       <Link
-                        href={`/reportes/inmueble/${p.id}?year=${data.year}&from=${data.id}`}
+                        href={`/plazas/${p.id}?year=${data.year}&from=${data.id}`}
                         className="font-medium hover:underline"
                       >
                         {p.name}

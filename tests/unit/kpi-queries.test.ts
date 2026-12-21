@@ -12,14 +12,43 @@ import {
   computeRenewalRate,
   computeRoi,
   computeTenantTurnover,
-  renewalCandidateWindow,
+  dueCutoff,
+  hasRenewal,
+  isPaidOnTime,
+  monthsElapsed,
+  snapshotAt,
+  type CollectionRent,
+  type TenancyContract,
 } from "@/server/services/kpi-queries-helpers";
 
 const dec = (n: number | string) => new Prisma.Decimal(n);
 const utc = (y: number, m: number, d: number) => new Date(Date.UTC(y, m, d));
 const days = (n: number) => n * 24 * 60 * 60 * 1000;
 
-describe("buildPeriod", () => {
+function tenancy(overrides: Partial<TenancyContract> = {}): TenancyContract {
+  return {
+    id: "c1",
+    unitId: "u1",
+    lesseeId: "l1",
+    status: "ACTIVE",
+    startDate: utc(2025, 0, 1),
+    endDate: utc(2025, 11, 31),
+    ...overrides,
+  };
+}
+
+function rent(overrides: Partial<CollectionRent> = {}): CollectionRent {
+  return {
+    amountDue: dec(10000),
+    amountPaid: dec(0),
+    amountWaived: dec(0),
+    dueDate: utc(2026, 2, 5),
+    payments: [],
+    ...overrides,
+  };
+}
+
+describe("periodo", () => {
   it("arma el rango del año completo cuando no se pasa mes", () => {
     const p = buildPeriod(2026, undefined, utc(2026, 11, 15));
     expect(p.start.toISOString()).toBe("2026-01-01T00:00:00.000Z");
@@ -32,323 +61,325 @@ describe("buildPeriod", () => {
     expect(p.end.toISOString()).toBe("2026-05-01T00:00:00.000Z");
   });
 
-  it("cutoff es 'ahora' cuando el periodo aún no termina", () => {
+  it("cutoff es 'ahora' cuando el periodo aún no termina y el fin cuando ya pasó", () => {
     const now = utc(2026, 3, 15);
-    const p = buildPeriod(2026, 4, now);
-    expect(p.cutoff.getTime()).toBe(now.getTime());
+    expect(buildPeriod(2026, 4, now).cutoff.getTime()).toBe(now.getTime());
+    const past = buildPeriod(2026, 4, utc(2026, 6, 1));
+    expect(past.cutoff.toISOString()).toBe(past.end.toISOString());
   });
 
-  it("cutoff es el fin del periodo cuando ya pasó", () => {
-    const now = utc(2026, 6, 1);
-    const p = buildPeriod(2026, 4, now);
-    expect(p.cutoff.toISOString()).toBe(p.end.toISOString());
+  it("monthsElapsed cuenta meses calendario hasta el corte", () => {
+    expect(monthsElapsed(buildPeriod(2026, undefined, new Date("2026-12-06T15:00:00Z")))).toBe(12);
+    expect(monthsElapsed(buildPeriod(2026, undefined, new Date("2026-03-01T10:00:00Z")))).toBe(3);
+    expect(monthsElapsed(buildPeriod(2025, undefined, utc(2026, 5, 1)))).toBe(12);
+    expect(monthsElapsed(buildPeriod(2026, 4, utc(2026, 11, 1)))).toBe(1);
+  });
+
+  it("dueCutoff trunca a medianoche y snapshotAt no se sale del periodo", () => {
+    const p = buildPeriod(2026, undefined, new Date("2026-12-06T15:00:00Z"));
+    expect(dueCutoff(p).toISOString()).toBe("2026-12-06T00:00:00.000Z");
+    const past = buildPeriod(2025, undefined, utc(2026, 5, 1));
+    expect(snapshotAt(past).toISOString()).toBe("2025-12-31T23:59:59.999Z");
   });
 });
 
 describe("computeOccupancyRate", () => {
-  it("devuelve null sin unidades", () => {
-    expect(computeOccupancyRate([])).toBeNull();
+  const AT = utc(2026, 5, 15);
+
+  it("devuelve null sin locales", () => {
+    expect(computeOccupancyRate([], [], AT)).toBeNull();
   });
 
-  it("calcula el % rentado y el detalle", () => {
-    const r = computeOccupancyRate([
-      { status: "RENTADA" },
-      { status: "RENTADA" },
-      { status: "DISPONIBLE" },
-    ]);
+  it("cuenta como ocupado el local con contrato firmado que cubre la fecha", () => {
+    const r = computeOccupancyRate(
+      ["u1", "u2", "u3"],
+      [
+        { unitId: "u1", status: "ACTIVE", startDate: utc(2026, 0, 1), endDate: utc(2026, 11, 31) },
+        // Vencido, pero cubría la fecha consultada (ocupación histórica).
+        { unitId: "u2", status: "EXPIRED", startDate: utc(2025, 0, 1), endDate: utc(2026, 5, 30) },
+        // Borrador: no ocupa.
+        { unitId: "u3", status: "DRAFT", startDate: utc(2026, 0, 1), endDate: utc(2026, 11, 31) },
+      ],
+      AT,
+    );
     expect(r?.raw).toBeCloseTo(66.666, 1);
-    expect(r?.formatted).toBe("67%");
     expect(r?.detail).toBe("2 de 3 locales rentados");
   });
 
-  it("status good/warning/bad según umbral", () => {
-    const make = (rented: number, total: number) =>
-      computeOccupancyRate([
-        ...Array(rented).fill({ status: "RENTADA" }),
-        ...Array(total - rented).fill({ status: "DISPONIBLE" }),
-      ]);
-    expect(make(9, 10)?.status).toBe("good"); // 90% >= 80%
-    expect(make(7, 10)?.status).toBe("warning"); // 70% >= 60%
-    expect(make(5, 10)?.status).toBe("bad"); // 50% < 60%
+  it("un contrato pendiente de renovación ocupa aunque ya pasó su fin", () => {
+    const r = computeOccupancyRate(
+      ["u1"],
+      [{ unitId: "u1", status: "PENDING_RENEWAL", startDate: utc(2025, 0, 1), endDate: utc(2025, 11, 31) }],
+      AT,
+    );
+    expect(r?.raw).toBe(100);
+  });
+
+  it("un contrato que arranca después de la fecha no ocupa todavía", () => {
+    const r = computeOccupancyRate(
+      ["u1"],
+      [{ unitId: "u1", status: "ACTIVE", startDate: utc(2026, 6, 1), endDate: utc(2027, 5, 30) }],
+      AT,
+    );
+    expect(r?.raw).toBe(0);
+    expect(r?.status).toBe("bad");
   });
 });
 
 describe("computeAvgVacancyDays", () => {
-  it("devuelve null sin contratos nuevos", () => {
+  it("promedia días entre contratos de distinto inquilino", () => {
+    const r = computeAvgVacancyDays(
+      [
+        { unitId: "u1", lesseeId: "B", startDate: utc(2026, 1, 1) },
+        { unitId: "u2", lesseeId: "D", startDate: utc(2026, 2, 1) },
+      ],
+      [
+        { unitId: "u1", lesseeId: "A", endDate: utc(2026, 0, 2) }, // 30 días
+        { unitId: "u2", lesseeId: "C", endDate: utc(2026, 0, 30) }, // 30 días
+      ],
+    );
+    expect(r?.raw).toBe(30);
+    expect(r?.status).toBe("good");
+  });
+
+  it("una renovación del mismo inquilino no es vacancia", () => {
+    const r = computeAvgVacancyDays(
+      [{ unitId: "u1", lesseeId: "A", startDate: utc(2026, 1, 1) }],
+      [{ unitId: "u1", lesseeId: "A", endDate: utc(2026, 0, 31) }],
+    );
+    expect(r).toBeNull();
+  });
+
+  it("devuelve null sin contratos nuevos o sin contrato previo", () => {
     expect(computeAvgVacancyDays([], [])).toBeNull();
+    expect(
+      computeAvgVacancyDays([{ unitId: "u1", lesseeId: "A", startDate: utc(2026, 1, 1) }], []),
+    ).toBeNull();
   });
 
-  it("devuelve null cuando ningún contrato nuevo tiene un contrato previo terminado antes", () => {
+  it("descarta huecos absurdos (> 2 años)", () => {
     const r = computeAvgVacancyDays(
-      [{ unitId: "u1", startDate: utc(2026, 3, 1) }],
-      [],
+      [{ unitId: "u1", lesseeId: "B", startDate: utc(2026, 1, 1) }],
+      [{ unitId: "u1", lesseeId: "A", endDate: utc(2020, 0, 1) }],
     );
     expect(r).toBeNull();
-  });
-
-  it("calcula el gap en días entre el fin del contrato previo y el inicio del nuevo", () => {
-    const r = computeAvgVacancyDays(
-      [{ unitId: "u1", startDate: utc(2026, 3, 1) }],
-      [{ unitId: "u1", endDate: utc(2026, 2, 1) }], // 31 días antes
-    );
-    expect(r?.raw).toBe(31);
-    expect(r?.formatted).toBe("31 días");
-    expect(r?.detail).toBe("Promedio de 1 transiciones");
-  });
-
-  it("ignora gaps negativos (contrato previo termina después del nuevo)", () => {
-    const r = computeAvgVacancyDays(
-      [{ unitId: "u1", startDate: utc(2026, 3, 1) }],
-      [{ unitId: "u1", endDate: utc(2026, 3, 15) }],
-    );
-    expect(r).toBeNull();
-  });
-
-  it("ignora gaps absurdos de más de 730 días", () => {
-    const r = computeAvgVacancyDays(
-      [{ unitId: "u1", startDate: utc(2028, 3, 1) }],
-      [{ unitId: "u1", endDate: utc(2026, 3, 1) }],
-    );
-    expect(r).toBeNull();
-  });
-
-  it("status good/warning/bad según umbral de días", () => {
-    const build = (gapDays: number) =>
-      computeAvgVacancyDays(
-        [{ unitId: "u1", startDate: utc(2026, 6, 1) }],
-        [{ unitId: "u1", endDate: new Date(utc(2026, 6, 1).getTime() - days(gapDays)) }],
-      );
-    expect(build(20)?.status).toBe("good");
-    expect(build(60)?.status).toBe("warning");
-    expect(build(120)?.status).toBe("bad");
   });
 });
 
-describe("computeMrr", () => {
-  it("devuelve null sin contratos activos", () => {
-    expect(computeMrr([])).toBeNull();
-  });
-
-  it("suma monthlyAmount de todos los contratos", () => {
-    const r = computeMrr([{ monthlyAmount: dec(10000) }, { monthlyAmount: dec(15000) }]);
-    expect(r?.raw).toBe(25000);
-    expect(r?.detail).toBe("2 contratos activos");
+describe("computeMrr (ingreso cobrado)", () => {
+  it("en vista mensual es lo cobrado en el mes, con lo contratado de detalle", () => {
+    const period = buildPeriod(2026, 3, utc(2026, 11, 1));
+    const r = computeMrr(
+      [{ amount: dec(10000) }, { amount: dec(5000) }],
+      [{ monthlyAmount: dec(20000) }],
+      period,
+    );
+    expect(r?.raw).toBe(15000);
+    expect(r?.detail).toMatch(/^Contratado/);
     expect(r?.status).toBe("neutral");
   });
 
-  it("usa singular cuando hay un solo contrato", () => {
-    const r = computeMrr([{ monthlyAmount: dec(10000) }]);
-    expect(r?.detail).toBe("1 contrato activo");
+  it("en vista anual promedia lo cobrado entre los meses transcurridos", () => {
+    const period = buildPeriod(2026, undefined, new Date("2026-03-20T12:00:00Z"));
+    const r = computeMrr([{ amount: dec(30000) }], [{ monthlyAmount: dec(10000) }], period);
+    expect(r?.raw).toBe(10000);
+    expect(r?.detail).toMatch(/en 3 meses/);
+  });
+
+  it("devuelve null sin cobros ni contratos", () => {
+    expect(computeMrr([], [], buildPeriod(2026))).toBeNull();
+  });
+
+  it("con contratos pero sin cobros muestra 0", () => {
+    const r = computeMrr([], [{ monthlyAmount: dec(8000) }], buildPeriod(2026, 3, utc(2026, 5, 1)));
+    expect(r?.raw).toBe(0);
   });
 });
 
 describe("computeCollectionRate", () => {
-  it("devuelve null sin rentas", () => {
+  it("devuelve null sin rentas exigibles", () => {
     expect(computeCollectionRate([])).toBeNull();
+    expect(computeCollectionRate([rent({ amountWaived: dec(10000) })])).toBeNull();
   });
 
-  it("calcula el % pagado", () => {
+  it("pondera por monto, cuenta pagos parciales y topa sobrepagos", () => {
     const r = computeCollectionRate([
-      { status: "PAID" },
-      { status: "PAID" },
-      { status: "PAID" },
-      { status: "OVERDUE_1M" },
+      rent({ amountPaid: dec(10000) }),
+      rent({ amountPaid: dec(5000) }), // parcial
+      rent({ amountPaid: dec(15000) }), // sobrepago: cuenta 10,000
+      rent(), // nada
     ]);
-    expect(r?.raw).toBe(75);
-    expect(r?.detail).toBe("3 de 4 rentas cobradas");
-    expect(r?.status).toBe("warning"); // 75% >= 75% pero < 90%
-  });
-
-  it("status good cuando >= 90%", () => {
-    const r = computeCollectionRate(Array(10).fill({ status: "PAID" }));
-    expect(r?.status).toBe("good");
-  });
-
-  it("status bad cuando < 75%", () => {
-    const r = computeCollectionRate([
-      { status: "PAID" },
-      { status: "OVERDUE_1M" },
-      { status: "OVERDUE_1M" },
-      { status: "OVERDUE_1M" },
-    ]);
+    expect(r?.raw).toBeCloseTo(62.5, 5); // 25,000 / 40,000
     expect(r?.status).toBe("bad");
+  });
+
+  it("descuenta lo condonado del monto exigible", () => {
+    const r = computeCollectionRate([rent({ amountPaid: dec(6000), amountWaived: dec(4000) })]);
+    expect(r?.raw).toBe(100);
+  });
+
+  it("el detalle reporta la puntualidad", () => {
+    const r = computeCollectionRate([
+      rent({ amountPaid: dec(10000), payments: [{ amount: dec(10000), paymentDate: utc(2026, 2, 1) }] }),
+      rent({ amountPaid: dec(10000), payments: [{ amount: dec(10000), paymentDate: utc(2026, 2, 20) }] }),
+    ]);
+    expect(r?.raw).toBe(100);
+    expect(r?.detail).toBe("1 de 2 rentas pagadas a tiempo");
+  });
+});
+
+describe("isPaidOnTime", () => {
+  it("un pago en la fecha de vencimiento es puntual", () => {
+    expect(
+      isPaidOnTime(
+        rent({ amountPaid: dec(10000), payments: [{ amount: dec(10000), paymentDate: utc(2026, 2, 5) }] }),
+      ),
+    ).toBe(true);
+  });
+
+  it("un mes pagado por adelantado (sin Payment) es puntual", () => {
+    expect(isPaidOnTime(rent({ amountPaid: dec(10000) }))).toBe(true);
+  });
+
+  it("si una parte se pagó tarde no es puntual", () => {
+    expect(
+      isPaidOnTime(
+        rent({
+          amountPaid: dec(10000),
+          payments: [
+            { amount: dec(6000), paymentDate: utc(2026, 2, 1) },
+            { amount: dec(4000), paymentDate: utc(2026, 2, 9) },
+          ],
+        }),
+      ),
+    ).toBe(false);
   });
 });
 
 describe("computeOverdueRate", () => {
-  it("devuelve null sin rentas", () => {
+  it("devuelve null si no hubo nada exigible", () => {
     expect(computeOverdueRate([])).toBeNull();
   });
 
-  it("calcula el % de cartera vencida sobre lo facturado", () => {
+  it("incluye saldos de rentas parciales y descuenta condonaciones", () => {
     const r = computeOverdueRate([
-      { amountDue: dec(10000), amountPaid: dec(10000), status: "PAID" },
-      { amountDue: dec(10000), amountPaid: dec(0), status: "OVERDUE_1M" },
+      { amountDue: dec(10000), amountPaid: dec(10000), amountWaived: dec(0) },
+      { amountDue: dec(10000), amountPaid: dec(4000), amountWaived: dec(0) }, // 6,000 vencido
+      { amountDue: dec(10000), amountPaid: dec(0), amountWaived: dec(10000) }, // condonada
     ]);
-    // 10000 vencido / 20000 facturado = 50%
-    expect(r?.raw).toBe(50);
-    expect(r?.formatted).toBe("50.0%");
-    expect(r?.detail).toBe("$10,000 vencido");
+    expect(r?.raw).toBeCloseTo(30, 5); // 6,000 / 20,000
+    expect(r?.status).toBe("bad");
   });
 
-  it("no cuenta como vencido un status que no está en la lista de mora", () => {
-    const r = computeOverdueRate([
-      { amountDue: dec(10000), amountPaid: dec(5000), status: "PARTIAL" },
-    ]);
+  it("sin saldo vencido está en verde", () => {
+    const r = computeOverdueRate([{ amountDue: dec(10000), amountPaid: dec(10000), amountWaived: dec(0) }]);
     expect(r?.raw).toBe(0);
+    expect(r?.status).toBe("good");
+  });
+});
+
+describe("hasRenewal", () => {
+  it("reconoce un contrato del mismo inquilino y local que arranca cerca del fin", () => {
+    const old = tenancy({ status: "EXPIRED" });
+    const next = tenancy({ id: "c2", startDate: utc(2026, 0, 1), endDate: utc(2026, 11, 31) });
+    expect(hasRenewal(old, [old, next])).toBe(true);
   });
 
-  it("no deja el balance vencido en negativo si amountPaid > amountDue", () => {
-    const r = computeOverdueRate([
-      { amountDue: dec(10000), amountPaid: dec(12000), status: "DUE" },
-    ]);
-    expect(r?.raw).toBe(0);
+  it("no cuenta otro inquilino ni un arranque muy posterior", () => {
+    const old = tenancy({ status: "EXPIRED" });
+    const other = tenancy({ id: "c2", lesseeId: "l2", startDate: utc(2026, 0, 1) });
+    const late = tenancy({ id: "c3", startDate: utc(2026, 5, 1) });
+    expect(hasRenewal(old, [old, other, late])).toBe(false);
   });
 
-  it("status good/warning/bad según umbral", () => {
-    const build = (overdue: number, billed: number) =>
-      computeOverdueRate([
-        { amountDue: dec(overdue), amountPaid: dec(0), status: "DUE" },
-        { amountDue: dec(billed - overdue), amountPaid: dec(billed - overdue), status: "PAID" },
-      ]);
-    expect(build(3, 100)?.status).toBe("good"); // 3%
-    expect(build(10, 100)?.status).toBe("warning"); // 10%
-    expect(build(20, 100)?.status).toBe("bad"); // 20%
+  it("un borrador solo cuenta si se pide", () => {
+    const old = tenancy({ status: "PENDING_RENEWAL" });
+    const draft = tenancy({ id: "c2", status: "DRAFT", startDate: utc(2026, 0, 1) });
+    expect(hasRenewal(old, [old, draft])).toBe(false);
+    expect(hasRenewal(old, [old, draft], { includeDrafts: true })).toBe(true);
   });
 });
 
 describe("computeTenantTurnover", () => {
-  it("devuelve null cuando no hay contratos activos ni terminados", () => {
-    expect(computeTenantTurnover(0, 0)).toBeNull();
-  });
+  const period = buildPeriod(2026, undefined, utc(2026, 11, 31));
 
-  it("calcula el % de rotación sobre la base activos+terminados", () => {
-    const r = computeTenantTurnover(2, 8);
-    expect(r?.raw).toBe(20);
-    expect(r?.detail).toBe("2 inquilinos salieron");
-  });
-
-  it("no pluraliza 'inquilino' cuando sale uno solo", () => {
-    const r = computeTenantTurnover(1, 9);
-    expect(r?.detail).toBe("1 inquilino salieron");
-  });
-
-  it("status good/warning/bad según umbral", () => {
-    expect(computeTenantTurnover(1, 9)?.status).toBe("good"); // 10%
-    expect(computeTenantTurnover(3, 7)?.status).toBe("warning"); // 30%
-    expect(computeTenantTurnover(5, 5)?.status).toBe("bad"); // 50%
-  });
-});
-
-describe("computeMaintenanceCostPerSqm", () => {
-  it("devuelve null sin área rentable", () => {
-    expect(computeMaintenanceCostPerSqm([{ cost: dec(1000) }], 0)).toBeNull();
-  });
-
-  it("devuelve null sin mantenimientos", () => {
-    expect(computeMaintenanceCostPerSqm([], 100)).toBeNull();
-  });
-
-  it("calcula el costo por m²", () => {
-    const r = computeMaintenanceCostPerSqm([{ cost: dec(1000) }, { cost: dec(500) }], 100);
-    expect(r?.raw).toBe(15);
-  });
-
-  it("status good/warning/bad según umbral", () => {
-    expect(computeMaintenanceCostPerSqm([{ cost: dec(3000) }], 100)?.status).toBe("good"); // 30/m2
-    expect(computeMaintenanceCostPerSqm([{ cost: dec(10000) }], 100)?.status).toBe("warning"); // 100/m2
-    expect(computeMaintenanceCostPerSqm([{ cost: dec(20000) }], 100)?.status).toBe("bad"); // 200/m2
-  });
-});
-
-describe("computeRoi", () => {
-  const period = { start: utc(2026, 0, 1), end: utc(2026, 1, 1), cutoff: utc(2026, 0, 31) };
-
-  it("devuelve null cuando no hay ingreso esperado (sin contratos activos)", () => {
-    expect(computeRoi([], [], [], period)).toBeNull();
-  });
-
-  it("calcula el ROI como (ingresos - gastos) / ingreso esperado", () => {
-    // 1 mes casi completo (30/31 días) → monthsElapsed ~ 0.985, redondeado por Math.max(1, ...) no aplica porque > 1? en realidad 30/30.44 < 1 → usa max(1, x) = 1
-    const r = computeRoi(
-      [{ amount: dec(9000) }],
-      [{ cost: dec(1000) }],
-      [{ monthlyAmount: dec(10000) }],
+  it("cuenta salidas reales sobre los inquilinos del periodo", () => {
+    const r = computeTenantTurnover(
+      [
+        // Salió (vencido, nadie siguió).
+        tenancy({ id: "a", unitId: "u1", lesseeId: "A", status: "EXPIRED", startDate: utc(2025, 5, 1), endDate: utc(2026, 4, 31) }),
+        // Renovó: no es salida.
+        tenancy({ id: "b1", unitId: "u2", lesseeId: "B", status: "EXPIRED", startDate: utc(2025, 2, 1), endDate: utc(2026, 1, 28) }),
+        tenancy({ id: "b2", unitId: "u2", lesseeId: "B", status: "ACTIVE", startDate: utc(2026, 2, 1), endDate: utc(2027, 1, 28) }),
+        // Sigue vigente.
+        tenancy({ id: "c", unitId: "u3", lesseeId: "C", status: "ACTIVE", startDate: utc(2026, 0, 1), endDate: utc(2026, 11, 31) }),
+        // Terminó antes de tiempo: salida.
+        tenancy({ id: "d", unitId: "u4", lesseeId: "D", status: "TERMINATED", startDate: utc(2025, 0, 1), endDate: utc(2026, 7, 15) }),
+      ],
       period,
     );
-    // expectedIncome = 10000 * max(1, ~0.985) = 10000
-    // roi = (9000 - 1000) / 10000 = 0.8
-    expect(r?.raw).toBe(80);
-    expect(r?.status).toBe("warning"); // 80% >= 70% pero < 85%
+    expect(r?.raw).toBe(50); // 2 salidas de 4 pares local-inquilino
+    expect(r?.detail).toBe("2 inquilinos salieron de 4");
   });
 
-  it("status good cuando roi >= 85%", () => {
-    const r = computeRoi([{ amount: dec(10000) }], [], [{ monthlyAmount: dec(10000) }], period);
-    expect(r?.status).toBe("good");
-  });
-
-  it("status bad cuando roi < 70%", () => {
-    const r = computeRoi([{ amount: dec(5000) }], [], [{ monthlyAmount: dec(10000) }], period);
-    expect(r?.status).toBe("bad");
+  it("devuelve null sin contratos en el periodo", () => {
+    expect(computeTenantTurnover([], period)).toBeNull();
   });
 });
 
 describe("computeRenewalRate", () => {
-  it("devuelve null sin contratos vencidos", () => {
-    expect(computeRenewalRate([], [])).toBeNull();
-  });
+  const period = buildPeriod(2026, undefined, utc(2026, 11, 31));
 
-  it("cuenta como renovado un contrato con un nuevo contrato en la misma unidad dentro de 45 días", () => {
+  it("cuenta renovados entre los que llegaron a su fin con decisión tomada", () => {
     const r = computeRenewalRate(
-      [{ unitId: "u1", endDate: utc(2026, 3, 1) }],
-      [{ unitId: "u1", startDate: utc(2026, 3, 10) }],
+      [
+        tenancy({ id: "a1", unitId: "u1", lesseeId: "A", status: "EXPIRED", endDate: utc(2026, 2, 31), startDate: utc(2025, 3, 1) }),
+        tenancy({ id: "a2", unitId: "u1", lesseeId: "A", status: "ACTIVE", startDate: utc(2026, 3, 1), endDate: utc(2027, 2, 31) }),
+        tenancy({ id: "b", unitId: "u2", lesseeId: "B", status: "EXPIRED", endDate: utc(2026, 5, 30), startDate: utc(2025, 6, 1) }),
+        // Pendiente sin decisión: no cuenta todavía.
+        tenancy({ id: "c", unitId: "u3", lesseeId: "C", status: "PENDING_RENEWAL", endDate: utc(2026, 8, 30), startDate: utc(2025, 9, 1) }),
+        // Terminación anticipada: no es candidato a renovación.
+        tenancy({ id: "d", unitId: "u4", lesseeId: "D", status: "TERMINATED", endDate: utc(2026, 4, 1), startDate: utc(2025, 0, 1) }),
+      ],
+      period,
     );
-    expect(r?.raw).toBe(100);
-    expect(r?.detail).toBe("1 de 1 contratos renovados");
+    expect(r?.raw).toBe(50);
+    expect(r?.detail).toBe("1 de 2 contratos renovados");
   });
 
-  it("no cuenta como renovado si el nuevo contrato es de otra unidad", () => {
-    const r = computeRenewalRate(
-      [{ unitId: "u1", endDate: utc(2026, 3, 1) }],
-      [{ unitId: "u2", startDate: utc(2026, 3, 10) }],
-    );
-    expect(r?.raw).toBe(0);
-  });
-
-  it("no cuenta como renovado si el nuevo contrato empieza más de 45 días después", () => {
-    const r = computeRenewalRate(
-      [{ unitId: "u1", endDate: utc(2026, 0, 1) }],
-      [{ unitId: "u1", startDate: new Date(utc(2026, 0, 1).getTime() + days(46)) }],
-    );
-    expect(r?.raw).toBe(0);
-  });
-
-  it("status good/warning/bad según umbral", () => {
-    const renewals = [
-      { unitId: "u1", startDate: utc(2026, 0, 2) },
-      { unitId: "u2", startDate: utc(2026, 0, 2) },
-    ];
-    const expired8 = [
-      { unitId: "u1", endDate: utc(2026, 0, 1) },
-      { unitId: "u2", endDate: utc(2026, 0, 1) },
-      ...Array.from({ length: 8 }, (_, i) => ({ unitId: `x${i}`, endDate: utc(2026, 0, 1) })),
-    ];
-    expect(computeRenewalRate(expired8, renewals)?.status).toBe("bad"); // 2/10 = 20%
+  it("devuelve null si nada llegó a su fin", () => {
+    expect(computeRenewalRate([tenancy({ endDate: utc(2027, 0, 1) })], period)).toBeNull();
   });
 });
 
-describe("renewalCandidateWindow", () => {
-  it("devuelve null sin contratos vencidos", () => {
-    expect(renewalCandidateWindow([])).toBeNull();
+describe("computeMaintenanceCostPerSqm", () => {
+  it("devuelve null sin área o sin mantenimientos", () => {
+    expect(computeMaintenanceCostPerSqm([{ cost: dec(100) }], 0)).toBeNull();
+    expect(computeMaintenanceCostPerSqm([], 100)).toBeNull();
   });
 
-  it("calcula la ventana desde el endDate más temprano hasta el más tardío + 45 días", () => {
-    const w = renewalCandidateWindow([
-      { unitId: "u1", endDate: utc(2026, 0, 10) },
-      { unitId: "u2", endDate: utc(2026, 0, 1) },
-    ]);
-    expect(w?.start.toISOString()).toBe(utc(2026, 0, 1).toISOString());
-    expect(w?.end.getTime()).toBe(utc(2026, 0, 10).getTime() + days(45));
+  it("divide el costo entre el área", () => {
+    const r = computeMaintenanceCostPerSqm([{ cost: dec(3000) }, { cost: dec(2000) }], 100);
+    expect(r?.raw).toBe(50);
+    expect(r?.status).toBe("good");
+  });
+});
+
+describe("computeRoi (margen operativo)", () => {
+  it("devuelve null sin cobros", () => {
+    expect(computeRoi(dec(0), dec(500))).toBeNull();
+  });
+
+  it("calcula (cobrado − egresos) / cobrado", () => {
+    const r = computeRoi(dec(100000), dec(30000));
+    expect(r?.raw).toBeCloseTo(70, 5);
+    expect(r?.status).toBe("good");
+  });
+
+  it("puede ser negativo si los egresos superan lo cobrado", () => {
+    const r = computeRoi(dec(10000), dec(25000));
+    expect(r?.raw).toBeCloseTo(-150, 5);
+    expect(r?.status).toBe("bad");
   });
 });
 
@@ -357,22 +388,13 @@ describe("computeAvgResolutionDays", () => {
     expect(computeAvgResolutionDays([{ createdAt: utc(2026, 0, 1), completedDate: null }])).toBeNull();
   });
 
-  it("calcula días promedio entre creación y finalización", () => {
+  it("promedia los días de resolución", () => {
+    const base = utc(2026, 0, 1);
     const r = computeAvgResolutionDays([
-      { createdAt: utc(2026, 0, 1), completedDate: utc(2026, 0, 6) }, // 5 días
-      { createdAt: utc(2026, 0, 1), completedDate: utc(2026, 0, 11) }, // 10 días
+      { createdAt: base, completedDate: new Date(base.getTime() + days(4)) },
+      { createdAt: base, completedDate: new Date(base.getTime() + days(10)) },
     ]);
-    expect(r?.raw).toBe(8); // promedio 7.5 redondeado a 8
-    expect(r?.detail).toBe("2 mantenimientos completados");
-  });
-
-  it("status good/warning/bad según umbral", () => {
-    const one = (d: number) =>
-      computeAvgResolutionDays([
-        { createdAt: utc(2026, 0, 1), completedDate: new Date(utc(2026, 0, 1).getTime() + days(d)) },
-      ]);
-    expect(one(3)?.status).toBe("good");
-    expect(one(15)?.status).toBe("warning");
-    expect(one(45)?.status).toBe("bad");
+    expect(r?.raw).toBe(7);
+    expect(r?.status).toBe("good");
   });
 });

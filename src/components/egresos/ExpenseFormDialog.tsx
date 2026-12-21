@@ -54,6 +54,8 @@ interface Props {
   categories: ReadonlyArray<ExpenseCategoryOption>;
   properties: ReadonlyArray<ExpensePropertyOption>;
   defaultLegalEntityId?: string | null;
+  /** Inmueble preseleccionado al crear (p.ej. desde el detalle del inmueble). */
+  defaultPropertyId?: string;
   onClose: () => void;
 }
 
@@ -72,6 +74,7 @@ export function ExpenseFormDialog({
   categories,
   properties,
   defaultLegalEntityId,
+  defaultPropertyId,
   onClose,
 }: Props) {
   const router = useRouter();
@@ -137,7 +140,7 @@ export function ExpenseFormDialog({
     } else {
       setLegalEntityId(defaultLegalEntityId ?? "");
       setCategoryId("");
-      setPropertyId("");
+      setPropertyId(defaultPropertyId ?? "");
       setAmount("");
       setExpenseDate(todayIso());
       setDescription("");
@@ -147,7 +150,7 @@ export function ExpenseFormDialog({
       setIsPaid(true);
       setNotes("");
     }
-  }, [open, mode, initial, defaultLegalEntityId]);
+  }, [open, mode, initial, defaultLegalEntityId, defaultPropertyId]);
 
   function onSubmit() {
     if (!legalEntityId) {

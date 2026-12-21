@@ -1,6 +1,6 @@
 "use server";
 
-import { revalidatePath } from "next/cache";
+import { revalidatePath, revalidateTag } from "next/cache";
 import { Prisma } from "@/generated/prisma/client";
 import { requireAuth } from "@/server/auth/get-session";
 import { requirePermission } from "@/server/auth/permissions";
@@ -111,6 +111,8 @@ export async function actionCreateCadastralPayment(
   });
 
   revalidatePath("/prediales");
+  revalidatePath("/plazas", "layout");
+  revalidateTag(`kpi-${tenantId}`);
   return created;
 }
 
@@ -153,6 +155,8 @@ export async function actionUpdateCadastralPayment(
   });
 
   revalidatePath("/prediales");
+  revalidatePath("/plazas", "layout");
+  revalidateTag(`kpi-${tenantId}`);
 }
 
 export async function actionRegisterCadastralPayment(
@@ -191,6 +195,8 @@ export async function actionRegisterCadastralPayment(
   });
 
   revalidatePath("/prediales");
+  revalidatePath("/plazas", "layout");
+  revalidateTag(`kpi-${tenantId}`);
 }
 
 export async function actionUnmarkCadastralPayment(
@@ -220,6 +226,8 @@ export async function actionUnmarkCadastralPayment(
   });
 
   revalidatePath("/prediales");
+  revalidatePath("/plazas", "layout");
+  revalidateTag(`kpi-${tenantId}`);
 }
 
 export async function actionDeleteCadastralPayment(
@@ -258,6 +266,8 @@ export async function actionDeleteCadastralPayment(
   await logAudit(tenantId, dbUser.id, "DELETE", id);
 
   revalidatePath("/prediales");
+  revalidatePath("/plazas", "layout");
+  revalidateTag(`kpi-${tenantId}`);
 }
 
 export async function actionUploadCadastralReceipt(
@@ -314,6 +324,8 @@ export async function actionUploadCadastralReceipt(
   });
 
   revalidatePath("/prediales");
+  revalidatePath("/plazas", "layout");
+  revalidateTag(`kpi-${tenantId}`);
 
   return doc;
 }
@@ -354,4 +366,6 @@ export async function actionDeleteCadastralReceipt(
   });
 
   revalidatePath("/prediales");
+  revalidatePath("/plazas", "layout");
+  revalidateTag(`kpi-${tenantId}`);
 }

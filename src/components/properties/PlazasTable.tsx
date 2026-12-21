@@ -1,34 +1,18 @@
 "use client";
 
 import {
-  Camera,
   ChevronDown,
   ChevronRight,
   ChevronUp,
   ImageOff,
   LayoutGrid,
   List,
-  Pencil,
   Plus,
-  Receipt,
   Search,
-  Trash2,
 } from "lucide-react";
 import Image from "next/image";
-import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Fragment, useEffect, useMemo, useState, useTransition } from "react";
-import { toast } from "sonner";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
+import { Fragment, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent } from "@/components/ui/card";
@@ -40,9 +24,7 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
-import { Badge } from "@/components/ui/badge";
 import { PropertyForm } from "@/components/forms/PropertyForm";
-import { PropertyPhotoGallery } from "@/components/properties/PropertyPhotoGallery";
 import {
   UNIT_GRID_COLS,
   UnitCard,
@@ -51,10 +33,6 @@ import {
 import { NewUnitDialog } from "@/components/properties/NewUnitDialog";
 import { usePropertiesViewMode } from "@/hooks/use-properties-view-mode";
 import type { PropertiesViewMode } from "@/shared/properties-view-mode";
-import { actionDeleteProperty } from "@/server/services/properties";
-import { actionCountSubjectDependents } from "@/server/services/audit-actions";
-import { DependentsWarning } from "@/components/historial/DangerConfirmDialog";
-import type { DependentCounts } from "@/server/services/audit-undo";
 import type {
   LegalEntityOption,
   PropertyListItem,
@@ -69,14 +47,8 @@ interface PlazasTableProps {
 export function PlazasTable({ plazas, legalEntities, initialView }: PlazasTableProps) {
   const router = useRouter();
   const [createOpen, setCreateOpen] = useState(false);
-  const [detailTarget, setDetailTarget] = useState<PropertyListItem | null>(null);
-  const [editTarget, setEditTarget] = useState<PropertyListItem | null>(null);
-  const [photosTarget, setPhotosTarget] = useState<PropertyListItem | null>(null);
-  const [deleteTarget, setDeleteTarget] = useState<PropertyListItem | null>(null);
-  const [deleteDeps, setDeleteDeps] = useState<DependentCounts | null>(null);
   const [view, setView] = usePropertiesViewMode(initialView);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
-  const [pending, startTransition] = useTransition();
   const [search, setSearch] = useState("");
 
   const filtered = useMemo(() => {
@@ -89,61 +61,12 @@ export function PlazasTable({ plazas, legalEntities, initialView }: PlazasTableP
     });
   }, [plazas, search]);
 
-  // Al abrir el diálogo de borrado, cuenta los dependientes para el aviso.
-  useEffect(() => {
-    if (!deleteTarget) {
-      setDeleteDeps(null);
-      return;
-    }
-    let active = true;
-    actionCountSubjectDependents("Property", deleteTarget.id)
-      .then((d) => {
-        if (active) setDeleteDeps(d);
-      })
-      .catch(() => {
-        if (active) setDeleteDeps(null);
-      });
-    return () => {
-      active = false;
-    };
-  }, [deleteTarget]);
-
-  // Cuando los datos del servidor se refrescan (ej. tras reordenar fotos),
-  // re-sincronizar los targets abiertos para que reciban la versión fresca.
-  // Sin esto, el snapshot guardado en state queda atrás del DB.
-  useEffect(() => {
-    if (photosTarget) {
-      const fresh = plazas.find((p) => p.id === photosTarget.id);
-      if (fresh && fresh !== photosTarget) setPhotosTarget(fresh);
-    }
-    if (detailTarget) {
-      const fresh = plazas.find((p) => p.id === detailTarget.id);
-      if (fresh && fresh !== detailTarget) setDetailTarget(fresh);
-    }
-  }, [plazas, photosTarget, detailTarget]);
-
   function toggleExpanded(id: string) {
     setExpanded((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
       else next.add(id);
       return next;
-    });
-  }
-
-  function confirmDelete() {
-    if (!deleteTarget) return;
-    const target = deleteTarget;
-    startTransition(async () => {
-      try {
-        await actionDeleteProperty(target.id);
-        toast.success(`Plaza "${target.name}" eliminada.`);
-        setDeleteTarget(null);
-        router.refresh();
-      } catch (error) {
-        const msg = error instanceof Error ? error.message : "Error al eliminar.";
-        toast.error(msg);
-      }
     });
   }
 
@@ -225,7 +148,7 @@ export function PlazasTable({ plazas, legalEntities, initialView }: PlazasTableP
                 plaza={p}
                 isExpanded={expanded.has(p.id)}
                 onToggle={() => toggleExpanded(p.id)}
-                onDetail={() => setDetailTarget(p)}
+                onDetail={() => router.push(`/plazas/${p.id}`)}
               />
             ))}
         </div>
@@ -234,142 +157,10 @@ export function PlazasTable({ plazas, legalEntities, initialView }: PlazasTableP
           plazas={filtered}
           expanded={expanded}
           onToggle={toggleExpanded}
-          onDetail={(p) => setDetailTarget(p)}
+          onDetail={(p) => router.push(`/plazas/${p.id}`)}
         />
       )}
 
-      <PlazaDetailDialog
-        plaza={detailTarget}
-        onOpenChange={(open) => !open && setDetailTarget(null)}
-        onEditClick={() => {
-          const target = detailTarget;
-          setDetailTarget(null);
-          setEditTarget(target);
-        }}
-        onPhotosClick={() => {
-          const target = detailTarget;
-          setDetailTarget(null);
-          setPhotosTarget(target);
-        }}
-      />
-
-      <Dialog
-        open={editTarget !== null}
-        onOpenChange={(open) => {
-          if (!open) {
-            const target = editTarget;
-            setEditTarget(null);
-            setDetailTarget(target);
-          }
-        }}
-      >
-        <DialogContent className="max-w-2xl">
-          {editTarget ? (
-            <>
-              <DialogHeader>
-                <DialogTitle>Editar plaza</DialogTitle>
-                <DialogDescription>
-                  Modifica la información de {editTarget.name}.
-                </DialogDescription>
-              </DialogHeader>
-              <PropertyForm
-                legalEntities={legalEntities}
-                lockedType="PLAZA_COMERCIAL"
-                initial={{
-                  id: editTarget.id,
-                  name: editTarget.name,
-                  type: editTarget.type,
-                  status: editTarget.status,
-                  address: editTarget.address,
-                  ownerEntityId: editTarget.ownerEntity.id,
-                  managerEntityId: editTarget.managerEntity.id,
-                  cadastralKey: editTarget.cadastralKey,
-                  latitude: editTarget.latitude,
-                  longitude: editTarget.longitude,
-                  totalArea: editTarget.totalArea,
-                  notes: editTarget.notes,
-                  insuranceProvider: editTarget.insuranceProvider,
-                  insurancePolicyNumber: editTarget.insurancePolicyNumber,
-                  insuranceExpiresAt: editTarget.insuranceExpiresAt,
-                }}
-                onSuccess={() => {
-                  const target = editTarget;
-                  setEditTarget(null);
-                  setDetailTarget(target);
-                  router.refresh();
-                }}
-                submitLabel="Guardar cambios"
-                secondaryAction={
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => {
-                      const target = editTarget;
-                      setEditTarget(null);
-                      setDeleteTarget(target);
-                    }}
-                    className="text-destructive hover:bg-destructive/10 hover:text-destructive"
-                  >
-                    <Trash2 className="size-4" />
-                    Eliminar plaza
-                  </Button>
-                }
-              />
-            </>
-          ) : null}
-        </DialogContent>
-      </Dialog>
-
-      <Dialog
-        open={photosTarget !== null}
-        onOpenChange={(open) => !open && setPhotosTarget(null)}
-      >
-        <DialogContent className="max-w-5xl">
-          <DialogHeader>
-            <DialogTitle>Fotos de {photosTarget?.name}</DialogTitle>
-            <DialogDescription>
-              Sube imágenes para la plaza. La más reciente aparecerá como portada.
-            </DialogDescription>
-          </DialogHeader>
-          {photosTarget ? (
-            <PropertyPhotoGallery
-              propertyId={photosTarget.id}
-              photos={photosTarget.photos ?? []}
-              canEdit
-              isPlaza
-            />
-          ) : null}
-        </DialogContent>
-      </Dialog>
-
-      <AlertDialog
-        open={deleteTarget !== null}
-        onOpenChange={(open) => !open && setDeleteTarget(null)}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>¿Eliminar plaza?</AlertDialogTitle>
-            <AlertDialogDescription>
-              Se marcará como inactiva &quot;{deleteTarget?.name}&quot;. Sus locales y contratos
-              históricos se conservan; podrás restaurarla después.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          {deleteDeps && <DependentsWarning dependents={deleteDeps} />}
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={pending}>Cancelar</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={(e) => {
-                e.preventDefault();
-                confirmDelete();
-              }}
-              disabled={pending}
-            >
-              {pending ? "Eliminando..." : "Eliminar"}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
     </>
   );
 }
@@ -747,182 +538,6 @@ function PlazasTableView({
         })}
       </div>
       </div>
-    </div>
-  );
-}
-
-function PlazaDetailDialog({
-  plaza,
-  onOpenChange,
-  onEditClick,
-  onPhotosClick,
-}: {
-  plaza: PropertyListItem | null;
-  onOpenChange: (open: boolean) => void;
-  onEditClick: () => void;
-  onPhotosClick: () => void;
-}) {
-  const occupancyPct =
-    plaza && plaza.unitCounts.total > 0
-      ? Math.round((plaza.unitCounts.rented / plaza.unitCounts.total) * 100)
-      : 0;
-  const totalArea =
-    plaza && plaza.totalArea !== null && plaza.totalArea !== undefined
-      ? Number(plaza.totalArea)
-      : null;
-
-  function handlePhotos() {
-    onOpenChange(false);
-    onPhotosClick();
-  }
-
-  function handleEdit() {
-    onOpenChange(false);
-    onEditClick();
-  }
-
-  return (
-    <Dialog open={plaza !== null} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-2xl overflow-hidden p-0">
-        {plaza ? (
-        <>
-        <div className="relative aspect-[16/9] w-full overflow-hidden bg-muted">
-          {plaza.coverPhotoUrl ? (
-            <>
-              <Image
-                src={plaza.coverPhotoUrl}
-                alt=""
-                aria-hidden
-                fill
-                sizes="(max-width: 768px) 100vw, 640px"
-                className="scale-110 object-cover blur-xl"
-              />
-              <div className="absolute inset-0 bg-background/40" />
-              <Image
-                src={plaza.coverPhotoUrl}
-                alt={plaza.name}
-                fill
-                sizes="(max-width: 768px) 100vw, 640px"
-                className="object-contain"
-              />
-            </>
-          ) : (
-            <div className="flex h-full flex-col items-center justify-center gap-2 text-muted-foreground/60">
-              <ImageOff className="size-12" />
-              <span className="text-xs uppercase tracking-wider">Sin foto</span>
-            </div>
-          )}
-          <Badge variant="secondary" className="absolute left-3 top-3 shadow-sm">
-            Plaza Comercial
-          </Badge>
-          <span className="absolute bottom-3 left-3 max-w-[70%] truncate rounded-md bg-black/70 px-2.5 py-1 text-sm font-semibold text-white shadow-sm backdrop-blur-sm">
-            {plaza.name}
-          </span>
-          <Button
-            type="button"
-            size="icon-sm"
-            variant="secondary"
-            onClick={handlePhotos}
-            aria-label="Editar fotos de la plaza"
-            className="absolute bottom-3 right-3 size-9 rounded-full shadow-md"
-          >
-            <Camera className="size-4" />
-          </Button>
-        </div>
-
-        <div className="max-h-[60vh] space-y-5 overflow-y-auto p-6">
-          <DialogHeader className="space-y-1">
-            <DialogTitle className="text-xl">{plaza.name}</DialogTitle>
-            <DialogDescription>
-              Información detallada de la plaza.
-            </DialogDescription>
-          </DialogHeader>
-
-          <div className="grid grid-cols-2 gap-x-6 gap-y-3 text-sm">
-            <PlazaDetailField label="Dueña" value={plaza.ownerEntity.code} />
-            <PlazaDetailField label="Administra" value={plaza.managerEntity.code} />
-            <PlazaDetailField
-              label="Locales"
-              value={`${plaza.unitCounts.rented} / ${plaza.unitCounts.total}`}
-            />
-            <PlazaDetailField label="Ocupación" value={`${occupancyPct}%`} emphasis />
-            {totalArea !== null ? (
-              <PlazaDetailField label="Área total" value={`${totalArea} m²`} />
-            ) : null}
-            {plaza.cadastralKey ? (
-              <PlazaDetailField label="Clave catastral" value={plaza.cadastralKey} mono />
-            ) : null}
-          </div>
-
-          {plaza.address ? (
-            <div>
-              <p className="mb-1.5 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
-                Dirección
-              </p>
-              <p className="text-sm text-foreground/90">{plaza.address}</p>
-            </div>
-          ) : null}
-
-          {plaza.notes ? (
-            <div>
-              <p className="mb-1.5 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
-                Notas
-              </p>
-              <p className="whitespace-pre-wrap text-sm text-foreground/90">
-                {plaza.notes}
-              </p>
-            </div>
-          ) : null}
-
-          <div className="flex flex-wrap items-center gap-2 border-t pt-4">
-            <Button onClick={handleEdit} size="sm">
-              <Pencil className="size-4" />
-              Editar
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              render={<Link href="/prediales" />}
-            >
-              <Receipt className="size-4" />
-              Ver predial
-            </Button>
-          </div>
-        </div>
-        </>
-        ) : null}
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-function PlazaDetailField({
-  label,
-  value,
-  mono,
-  emphasis,
-}: {
-  label: string;
-  value: string;
-  mono?: boolean;
-  emphasis?: boolean;
-}) {
-  return (
-    <div className="space-y-0.5">
-      <p className="text-[11px] uppercase tracking-wider text-muted-foreground">
-        {label}
-      </p>
-      <p
-        className={[
-          mono ? "font-mono" : "",
-          emphasis ? "font-bold text-foreground" : "font-medium",
-          "text-sm",
-        ]
-          .filter(Boolean)
-          .join(" ")}
-      >
-        {value}
-      </p>
     </div>
   );
 }
