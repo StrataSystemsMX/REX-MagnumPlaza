@@ -2,6 +2,7 @@ import { redirect } from "next/navigation";
 import { MobileMaintenances } from "@/components/mobile/MobileMaintenances";
 import { getIsMobileView } from "@/server/mobile/viewport";
 import { requireAuth } from "@/server/auth/get-session";
+import { requireInternalRole } from "@/server/auth/permissions";
 import { getMaintenances } from "@/server/services/maintenances-queries";
 
 // En escritorio, Mantenimientos es una pestaña de Propiedades. Rex móvil
@@ -11,7 +12,8 @@ export default async function MantenimientosPage({
 }: {
   searchParams: Promise<{ year?: string }>;
 }) {
-  await requireAuth();
+  const { dbUser } = await requireAuth();
+  await requireInternalRole(dbUser.id);
   if (await getIsMobileView()) {
     return <MobileMaintenances maintenances={await getMaintenances()} />;
   }

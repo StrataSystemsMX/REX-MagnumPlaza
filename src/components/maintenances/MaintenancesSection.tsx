@@ -3,7 +3,7 @@ import { MaintenancesTable } from "@/components/maintenances/MaintenancesTable";
 import { NewMaintenanceDialog } from "@/components/maintenances/NewMaintenanceDialog";
 import { MetricCard } from "@/components/shared/metric-card";
 import { requireAuth } from "@/server/auth/get-session";
-import { hasPermission } from "@/server/auth/permissions";
+import { hasPermission, requireInternalRole } from "@/server/auth/permissions";
 import { prisma } from "@/server/prisma/client";
 import {
   getMaintenanceSummary,
@@ -18,6 +18,7 @@ import { formatMXN } from "@/shared/format-currency";
  */
 export async function MaintenancesSection({ year: yearParam }: { year?: string }) {
   const { tenantId, dbUser } = await requireAuth();
+  await requireInternalRole(dbUser.id);
 
   const requestedYear = Number(yearParam);
   const year =

@@ -1,4 +1,4 @@
-import { notFound, redirect } from "next/navigation";
+import { notFound } from "next/navigation";
 import { MobilePlazaDetail } from "@/components/mobile/MobileProperties";
 import { PropertyDetailView } from "@/components/properties/detail/PropertyDetailView";
 import { parsePropertyDetailTab } from "@/components/properties/detail/property-detail-tabs";
@@ -10,8 +10,8 @@ import { requireAuth } from "@/server/auth/get-session";
 import {
   canAccessAudit,
   canExportFinancials,
-  getUserRoleCodes,
   hasPermission,
+  requireInternalRole,
 } from "@/server/auth/permissions";
 import {
   getCadastralPayments,
@@ -60,14 +60,8 @@ export default async function PropertyDetailPage({ params, searchParams }: PageP
   }
 
   const { tenantId, dbUser } = await requireAuth();
-  const roles = await getUserRoleCodes(dbUser.id);
   // Mismo criterio que tenía el reporte por inmueble: solo roles internos.
-  const canSee =
-    roles.includes("MASTER") ||
-    roles.includes("ADMIN") ||
-    roles.includes("ACCOUNTANT") ||
-    roles.includes("OWNER");
-  if (!canSee) redirect("/cuenta-no-autorizada?motivo=rol");
+  await requireInternalRole(dbUser.id);
 
   const currentYear = new Date().getUTCFullYear();
   const year = yearParam && /^\d{4}$/.test(yearParam) ? Number(yearParam) : currentYear;

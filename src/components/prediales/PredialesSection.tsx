@@ -1,6 +1,6 @@
 import { PredialesTable } from "@/components/prediales/PredialesTable";
 import { requireAuth } from "@/server/auth/get-session";
-import { hasPermission } from "@/server/auth/permissions";
+import { hasPermission, requireInternalRole } from "@/server/auth/permissions";
 import {
   getCadastralPayments,
   getCadastralYears,
@@ -20,6 +20,7 @@ export async function PredialesSection({
   propertyId?: string;
 }) {
   const { dbUser } = await requireAuth();
+  await requireInternalRole(dbUser.id);
 
   const yearsAvailable = await getCadastralYears();
   const currentYear = new Date().getUTCFullYear();

@@ -1,3 +1,4 @@
+import { redirect } from "next/navigation";
 import { prisma } from "@/server/prisma/client";
 import type { RoleCode } from "@/generated/prisma/enums";
 
@@ -74,6 +75,21 @@ export async function getUserRoleCodes(dbUserId: string): Promise<RoleCode[]> {
     select: { role: { select: { code: true } } },
   });
   return rows.map((r) => r.role.code);
+}
+
+/** Roles del equipo de la administradora (no externos). */
+const INTERNAL_ROLES: ReadonlyArray<RoleCode> = ["MASTER", "ADMIN", "ACCOUNTANT", "OWNER"];
+
+/**
+ * Vistas internas (propiedades y sus módulos): promotores e inquilinos aún no
+ * tienen portal (Fase 4), así que se les manda a /cuenta-no-autorizada.
+ * Mismo criterio que el dashboard y la ficha del inmueble.
+ */
+export async function requireInternalRole(dbUserId: string): Promise<void> {
+  const roles = await getUserRoleCodes(dbUserId);
+  if (!roles.some((r) => INTERNAL_ROLES.includes(r))) {
+    redirect("/cuenta-no-autorizada?motivo=rol");
+  }
 }
 
 export class PermissionError extends Error {

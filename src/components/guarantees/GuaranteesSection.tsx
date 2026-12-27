@@ -1,7 +1,7 @@
 import { GuaranteesTable } from "@/components/guarantees/GuaranteesTable";
 import { NewGuaranteeDialog } from "@/components/guarantees/NewGuaranteeDialog";
 import { requireAuth } from "@/server/auth/get-session";
-import { hasPermission } from "@/server/auth/permissions";
+import { hasPermission, requireInternalRole } from "@/server/auth/permissions";
 import { prisma } from "@/server/prisma/client";
 import { getContractsWithoutGuarantee, getGuarantees } from "@/server/services/guarantees-queries";
 import { getLegalEntities } from "@/server/services/properties-queries";
@@ -12,6 +12,7 @@ import { getLegalEntities } from "@/server/services/properties-queries";
  */
 export async function GuaranteesSection({ year: yearParam }: { year?: string }) {
   const { tenantId, dbUser } = await requireAuth();
+  await requireInternalRole(dbUser.id);
 
   const requestedYear = Number(yearParam);
   const year =

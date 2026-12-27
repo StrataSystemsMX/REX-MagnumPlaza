@@ -10,6 +10,8 @@ import { parsePropertiesTab, PropertiesTabs } from "@/components/properties/Prop
 import { MetricCard } from "@/components/shared/metric-card";
 import { MobileProperties } from "@/components/mobile/MobileProperties";
 import { currentPeriodStart } from "@/shared/mobile/format";
+import { requireAuth } from "@/server/auth/get-session";
+import { requireInternalRole } from "@/server/auth/permissions";
 import { getIsMobileView } from "@/server/mobile/viewport";
 import { getMonthlyCollectionsByProperty } from "@/server/services/payments-queries";
 import {
@@ -28,6 +30,9 @@ export default async function PropiedadesPage({
 }) {
   const { tab, year, propertyId } = await searchParams;
   const activeTab = parsePropertiesTab(tab);
+
+  const { dbUser } = await requireAuth();
+  await requireInternalRole(dbUser.id);
 
   // Rex móvil: una sola lista con plazas e inmuebles individuales.
   if (await getIsMobileView()) {
