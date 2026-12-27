@@ -12,6 +12,7 @@ import type {
 import { requireAuth } from "@/server/auth/get-session";
 import { prisma } from "@/server/prisma/client";
 import { daysSinceEnd } from "@/server/services/contract-lifecycle";
+import { allocateUnitNet, ZERO } from "@/server/services/kpi-queries-helpers";
 import { computeBalance, computeRentStatus } from "@/server/services/rent-status";
 import { CURRENT_CONTRACT_STATUSES } from "@/shared/constants/contract-statuses";
 import { formatMXN } from "@/shared/format-currency";
@@ -54,6 +55,11 @@ export interface PropertyDetailUnit {
   /** Adeudo vencido con intereses (computeBalance). */
   overdueBalance: number;
   yearIncome: number;
+  /**
+   * Ingreso neto del año: cobrado − su mantenimiento − su parte (por m²) de los
+   * gastos comunes. Null en locales agrupados: su neto va en el principal.
+   */
+  yearNet: number | null;
 }
 
 export interface PropertyDetailContract {
@@ -183,8 +189,16 @@ export async function getPropertyDetail(propertyId: string, year: number) {
     units.map((u) => [u.id, plaza ? unitCode(u) : property.name]),
   );
 
-  const [contractsRaw, rentsRaw, paymentsRaw, contractDocs, cadastralDocs, expensesAgg, cadastralAgg] =
-    await Promise.all([
+  const [
+    contractsRaw,
+    rentsRaw,
+    paymentsRaw,
+    contractDocs,
+    cadastralDocs,
+    expensesAgg,
+    cadastralAgg,
+    ownerMaintenance,
+  ] = await Promise.all([
       prisma.contract.findMany({
         where: { tenantId, unitId: { in: unitIds } },
         orderBy: [{ startDate: "desc" }],
@@ -280,7 +294,7 @@ export async function getPropertyDetail(propertyId: string, year: number) {
           expenseDate: { gte: yearStart, lt: yearEnd },
           isNotRequired: false,
         },
-        select: { amount: true, expenseDate: true },
+        select: { amount: true, expenseDate: true, notes: true },
       }),
       prisma.cadastralPayment.findMany({
         where: {
@@ -289,7 +303,18 @@ export async function getPropertyDetail(propertyId: string, year: number) {
           isPaid: true,
           paymentDate: { gte: yearStart, lt: yearEnd },
         },
-        select: { paidAmount: true, totalAmount: true, paymentDate: true },
+        select: { paidAmount: true, totalAmount: true, paymentDate: true, paidByThirdPartyName: true },
+      }),
+      // Mantenimiento completado en el año a cargo del dueño (neto por local).
+      prisma.maintenance.findMany({
+        where: {
+          tenantId,
+          propertyId,
+          status: "COMPLETED",
+          responsibility: { not: "LESSEE" },
+          completedDate: { gte: yearStart, lt: yearEnd },
+        },
+        select: { unitId: true, cost: true },
       }),
     ]);
 
@@ -343,6 +368,38 @@ export async function getPropertyDetail(propertyId: string, year: number) {
     const uid = p.rent.contract.unitId;
     incomeByUnit.set(uid, (incomeByUnit.get(uid) ?? 0) + num(p.amount));
   }
+
+  // ---- Neto por local: mismo reparto que el KPI "Rentabilidad por local" ----
+  const incomeDecByUnit = new Map<string, Prisma.Decimal>();
+  for (const p of paymentsRaw) {
+    const uid = p.rent.contract.unitId;
+    incomeDecByUnit.set(uid, (incomeDecByUnit.get(uid) ?? ZERO).plus(p.amount));
+  }
+  const directCostByUnit = new Map<string, Prisma.Decimal>();
+  let sharedCost = ZERO;
+  for (const m of ownerMaintenance) {
+    const cost = m.cost ?? ZERO;
+    if (m.unitId) {
+      directCostByUnit.set(m.unitId, (directCostByUnit.get(m.unitId) ?? ZERO).plus(cost));
+    } else {
+      sharedCost = sharedCost.plus(cost);
+    }
+  }
+  // Los egresos generados desde un mantenimiento ya se cuentan por su costo.
+  for (const e of expensesAgg) {
+    if (!e.notes?.includes("[maintenance:")) sharedCost = sharedCost.plus(e.amount);
+  }
+  for (const c of cadastralAgg) {
+    if (!c.paidByThirdPartyName) sharedCost = sharedCost.plus(c.paidAmount ?? c.totalAmount ?? ZERO);
+  }
+  const netByUnit = new Map(
+    allocateUnitNet(
+      units.map((u) => ({ id: u.id, propertyId, area: u.area, parentUnitId: u.parentUnitId })),
+      incomeDecByUnit,
+      directCostByUnit,
+      new Map([[propertyId, sharedCost]]),
+    ).map((n) => [n.unitId, n.net.toNumber()]),
+  );
 
   // ---- Contratos ----------------------------------------------------------
   const today = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
@@ -425,6 +482,7 @@ export async function getPropertyDetail(propertyId: string, year: number) {
         : null,
       overdueBalance: overdueByUnit.get(u.id) ?? 0,
       yearIncome: incomeByUnit.get(u.id) ?? 0,
+      yearNet: netByUnit.get(u.id) ?? null,
     };
   });
   const countable = detailUnits.filter((u) => !u.isGroupedChild);
