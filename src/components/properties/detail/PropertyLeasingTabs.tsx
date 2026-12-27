@@ -62,6 +62,12 @@ export function PropertyUnitsTab({ detail, perms }: TabProps) {
                   <TableHead>Fin de contrato</TableHead>
                   <TableHead className="text-right">Adeudo</TableHead>
                   <TableHead className="text-right">Cobrado {detail.year}</TableHead>
+                  <TableHead
+                    className="text-right"
+                    title="Cobrado − mantenimiento del local − su parte de los gastos comunes (egresos, predial y mantenimiento de áreas comunes, repartidos por m²)"
+                  >
+                    Neto {detail.year}
+                  </TableHead>
                   <TableHead className="w-0" />
                 </TableRow>
               </TableHeader>
@@ -126,6 +132,18 @@ export function PropertyUnitsTab({ detail, perms }: TabProps) {
                       </TableCell>
                       <TableCell className="text-right tabular-nums">
                         {u.yearIncome > 0 ? formatMXN(u.yearIncome) : "—"}
+                      </TableCell>
+                      <TableCell
+                        className={cn(
+                          "text-right tabular-nums",
+                          u.yearNet !== null && u.yearNet < 0 && "font-medium text-destructive",
+                        )}
+                      >
+                        {u.yearNet === null
+                          ? <span className="text-xs">En el principal</span>
+                          : Math.abs(u.yearNet) < 0.005
+                            ? "—"
+                            : formatMXN(u.yearNet)}
                       </TableCell>
                       <TableCell className="whitespace-nowrap text-right">
                         {u.contract ? (

@@ -11,15 +11,16 @@ const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
 /**
  * Funciones puras de los 10 KPIs ejecutivos (dashboard, /reportes y detalle de
- * inmueble). Definiciones acordadas con Leo el 2026-12-06 (lista sugerida al
- * cliente):
+ * inmueble). Siguen la lista del cliente; ajustes confirmados por Leo el
+ * 2026-12-26:
  *  - Ingreso mensual = lo COBRADO en el periodo (promedio mensual en vista
  *    anual); lo contratado va como detalle.
- *  - Cobranza = % del monto vencido en el periodo que ya se cobró; la
- *    puntualidad (pagadas a tiempo) va como detalle.
- *  - Rentabilidad = (cobrado − egresos de los inmuebles) / cobrado. Egresos =
- *    egresos ligados al inmueble + mantenimiento completado a cargo del dueño +
- *    predial pagado.
+ *  - Cobranza puntual = rentas pagadas a tiempo ÷ rentas vencidas del periodo;
+ *    el % del monto cobrado va como detalle.
+ *  - Rotación = % de salidas; el detalle cuenta entradas y salidas.
+ *  - Rentabilidad por local = ingreso neto promedio por local: cobrado − su
+ *    mantenimiento − su parte (por m²) de los gastos comunes del inmueble
+ *    (egresos ligados, predial y mantenimiento de áreas comunes).
  *  - Resolución = solo mantenimientos (no existe módulo de quejas).
  *
  * Ninguna depende de `Rent.status` (que solo avanza con el cron): todo se
@@ -264,7 +265,11 @@ export function isPaidOnTime(r: CollectionRent): boolean {
   return dec(r.amountPaid).minus(late).gte(netDue(r));
 }
 
-/** % del monto vencido en el periodo que ya se cobró (montos, no conteo de rentas). */
+/**
+ * Cobranza puntual (definición del cliente, confirmada por Leo el 2026-12-26):
+ * rentas pagadas a tiempo ÷ rentas vencidas del periodo (conteo, no montos).
+ * Detalle: % del monto vencido que ya se cobró (con topes por sobrepago).
+ */
 export function computeCollectionRate(rents: ReadonlyArray<CollectionRent>): KpiValue | null {
   const billable = rents.filter((r) => netDue(r).gt(ZERO));
   if (billable.length === 0) return null;
@@ -280,12 +285,13 @@ export function computeCollectionRate(rents: ReadonlyArray<CollectionRent>): Kpi
     if (isPaidOnTime(r)) onTime += 1;
   }
 
-  const rate = collected.div(due).toNumber();
+  const rate = onTime / billable.length;
+  const amountRate = collected.div(due).toNumber();
 
   return {
     raw: rate * 100,
     formatted: `${Math.round(rate * 100)}%`,
-    detail: `${onTime} de ${billable.length} ${plural(billable.length, "renta pagada", "rentas pagadas")} a tiempo`,
+    detail: `${onTime} de ${billable.length} a tiempo · ${Math.round(amountRate * 100)}% del monto cobrado`,
     status: rate >= 0.9 ? "good" : rate >= 0.75 ? "warning" : "bad",
   };
 }
@@ -356,6 +362,25 @@ export function hasRenewal(
   );
 }
 
+/** El contrato continúa uno anterior del mismo inquilino en el mismo local (es renovación). */
+export function renewsPrevious(
+  contract: TenancyContract,
+  all: ReadonlyArray<TenancyContract>,
+): boolean {
+  const start = contract.startDate.getTime();
+  return all.some(
+    (o) =>
+      o.id !== contract.id &&
+      o.unitId === contract.unitId &&
+      o.lesseeId === contract.lesseeId &&
+      o.status !== "CANCELLED" &&
+      o.status !== "DRAFT" &&
+      o.startDate.getTime() < start &&
+      start >= o.endDate.getTime() - RENEWAL_BEFORE_DAYS * MS_PER_DAY &&
+      start <= o.endDate.getTime() + RENEWAL_AFTER_DAYS * MS_PER_DAY,
+  );
+}
+
 // ============================================================================
 // KPI 6 — Rotación de inquilinos
 // ============================================================================
@@ -363,7 +388,9 @@ export function hasRenewal(
 /**
  * % de inquilinos que salieron en el periodo: contratos vencidos o terminados
  * cuyo inquilino no siguió en el local (una renovación no es salida). Base:
- * pares local–inquilino con contrato en algún momento del periodo.
+ * pares local–inquilino con contrato en algún momento del periodo. El detalle
+ * cuenta también las entradas (contratos nuevos que no son renovación), porque
+ * el cliente define la rotación como "cuántos inquilinos entran/salen".
  */
 export function computeTenantTurnover(
   contracts: ReadonlyArray<TenancyContract>,
@@ -387,12 +414,19 @@ export function computeTenantTurnover(
       !hasRenewal(c, contracts, { includeDrafts: true }),
   ).length;
 
+  const entries = inPeriod.filter(
+    (c) =>
+      c.startDate.getTime() >= period.start.getTime() &&
+      c.startDate.getTime() < period.cutoff.getTime() &&
+      !renewsPrevious(c, contracts),
+  ).length;
+
   const rate = exits / base;
 
   return {
     raw: rate * 100,
     formatted: `${Math.round(rate * 100)}%`,
-    detail: `${exits} ${plural(exits, "inquilino salió", "inquilinos salieron")} de ${base}`,
+    detail: `${plural(entries, "Entró", "Entraron")} ${entries} · ${plural(exits, "salió", "salieron")} ${exits} de ${base}`,
     status: rate <= 0.2 ? "good" : rate <= 0.4 ? "warning" : "bad",
   };
 }
@@ -419,23 +453,123 @@ export function computeMaintenanceCostPerSqm(
 }
 
 // ============================================================================
-// KPI 8 — Rentabilidad (margen operativo de los inmuebles)
+// KPI 8 — Rentabilidad por local (ingreso neto de cada local)
 // ============================================================================
 
-/**
- * (cobrado − egresos) / cobrado. Umbrales (sin validar con el cliente):
- * ≥ 60% verde, ≥ 40% amarillo.
- */
-export function computeRoi(income: Prisma.Decimal, expenses: Prisma.Decimal): KpiValue | null {
-  if (income.lte(ZERO)) return null;
+export interface AllocationUnit {
+  id: string;
+  propertyId: string;
+  area: number | null;
+  parentUnitId: string | null;
+}
 
-  const margin = income.minus(expenses).div(income).toNumber();
+export interface UnitNet {
+  /** Local principal; los agrupados bajo él suman aquí. */
+  unitId: string;
+  propertyId: string;
+  memberIds: string[];
+  income: Prisma.Decimal;
+  directCost: Prisma.Decimal;
+  sharedCost: Prisma.Decimal;
+  net: Prisma.Decimal;
+}
+
+/**
+ * Ingreso neto por local = lo cobrado del local − su mantenimiento − su parte
+ * de los gastos comunes del inmueble (egresos del inmueble, predial y
+ * mantenimiento de áreas comunes).
+ *
+ * Política de reparto (Leo, 2026-12-26): los gastos comunes se reparten por m²;
+ * si algún local del inmueble no tiene área capturada, se reparten parejo entre
+ * los locales. Los locales agrupados bajo otro suman al principal (cobros,
+ * costos y área). Un inmueble sin locales no reparte sus gastos.
+ */
+export function allocateUnitNet(
+  units: ReadonlyArray<AllocationUnit>,
+  incomeByUnit: ReadonlyMap<string, Prisma.Decimal>,
+  directCostByUnit: ReadonlyMap<string, Prisma.Decimal>,
+  sharedCostByProperty: ReadonlyMap<string, Prisma.Decimal>,
+): UnitNet[] {
+  const byId = new Map(units.map((u) => [u.id, u]));
+  const rootOf = (u: AllocationUnit): AllocationUnit => {
+    let cur = u;
+    const seen = new Set<string>();
+    while (cur.parentUnitId && byId.has(cur.parentUnitId) && !seen.has(cur.id)) {
+      seen.add(cur.id);
+      cur = byId.get(cur.parentUnitId)!;
+    }
+    return cur;
+  };
+
+  interface UnitAcc {
+    root: AllocationUnit;
+    memberIds: string[];
+    income: Prisma.Decimal;
+    direct: Prisma.Decimal;
+    area: number;
+  }
+  const acc = new Map<string, UnitAcc>();
+  for (const u of units) {
+    const root = rootOf(u);
+    const a = acc.get(root.id) ?? { root, memberIds: [], income: ZERO, direct: ZERO, area: 0 };
+    a.memberIds.push(u.id);
+    a.income = a.income.plus(incomeByUnit.get(u.id) ?? ZERO);
+    a.direct = a.direct.plus(directCostByUnit.get(u.id) ?? ZERO);
+    a.area += u.area ?? 0;
+    acc.set(root.id, a);
+  }
+
+  const byProperty = new Map<string, UnitAcc[]>();
+  for (const a of acc.values()) {
+    byProperty.set(a.root.propertyId, [...(byProperty.get(a.root.propertyId) ?? []), a]);
+  }
+
+  const result: UnitNet[] = [];
+  for (const [propertyId, roots] of byProperty) {
+    const shared = sharedCostByProperty.get(propertyId) ?? ZERO;
+    const byArea = roots.every((r) => r.area > 0);
+    const totalArea = roots.reduce((s, r) => s + r.area, 0);
+    for (const r of roots) {
+      const share = byArea ? shared.times(r.area).div(totalArea) : shared.div(roots.length);
+      result.push({
+        unitId: r.root.id,
+        propertyId,
+        memberIds: r.memberIds,
+        income: r.income,
+        directCost: r.direct,
+        sharedCost: share,
+        net: r.income.minus(r.direct).minus(share),
+      });
+    }
+  }
+  return result;
+}
+
+/**
+ * Promedio mensual del ingreso neto por local (en vista mensual, el neto del
+ * mes). El color sigue el margen (neto ÷ cobrado). Umbrales sin validar con el
+ * cliente: ≥ 60% verde, ≥ 40% amarillo.
+ */
+export function computeNetIncomePerUnit(
+  nets: ReadonlyArray<UnitNet>,
+  period: KpiPeriod,
+): KpiValue | null {
+  if (nets.length === 0) return null;
+
+  const income = nets.reduce((s, n) => s.plus(n.income), ZERO);
+  const costs = nets.reduce((s, n) => s.plus(n.directCost).plus(n.sharedCost), ZERO);
+  if (income.lte(ZERO) && costs.lte(ZERO)) return null;
+
+  const net = income.minus(costs);
+  const avg = net.div(nets.length).div(monthsElapsed(period)).toNumber();
+  const margin = income.gt(ZERO) ? net.div(income).toNumber() : null;
+  const who = nets.length === 1 ? "Neto al mes" : `Promedio de ${nets.length} locales al mes`;
 
   return {
-    raw: margin * 100,
-    formatted: `${Math.round(margin * 100)}%`,
-    detail: `${formatMXNCompact(income.toNumber())} cobrado · ${formatMXNCompact(expenses.toNumber())} egresos`,
-    status: margin >= 0.6 ? "good" : margin >= 0.4 ? "warning" : "bad",
+    raw: avg,
+    formatted: formatMXN(avg),
+    detail: margin === null ? `${who} · sin cobros` : `${who} · margen ${Math.round(margin * 100)}%`,
+    status: margin === null ? "bad" : margin >= 0.6 ? "good" : margin >= 0.4 ? "warning" : "bad",
   };
 }
 

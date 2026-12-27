@@ -1,22 +1,25 @@
 import { describe, expect, it } from "vitest";
 import { Prisma } from "@/generated/prisma/client";
 import {
+  allocateUnitNet,
   buildPeriod,
   computeAvgResolutionDays,
   computeAvgVacancyDays,
   computeCollectionRate,
   computeMaintenanceCostPerSqm,
   computeMrr,
+  computeNetIncomePerUnit,
   computeOccupancyRate,
   computeOverdueRate,
   computeRenewalRate,
-  computeRoi,
   computeTenantTurnover,
   dueCutoff,
   hasRenewal,
   isPaidOnTime,
   monthsElapsed,
+  renewsPrevious,
   snapshotAt,
+  type AllocationUnit,
   type CollectionRent,
   type TenancyContract,
 } from "@/server/services/kpi-queries-helpers";
@@ -202,14 +205,15 @@ describe("computeCollectionRate", () => {
     expect(computeCollectionRate([rent({ amountWaived: dec(10000) })])).toBeNull();
   });
 
-  it("pondera por monto, cuenta pagos parciales y topa sobrepagos", () => {
+  it("cuenta rentas pagadas a tiempo sobre rentas vencidas; el monto va en el detalle", () => {
     const r = computeCollectionRate([
-      rent({ amountPaid: dec(10000) }),
-      rent({ amountPaid: dec(5000) }), // parcial
-      rent({ amountPaid: dec(15000) }), // sobrepago: cuenta 10,000
+      rent({ amountPaid: dec(10000) }), // pagada (adelantada): a tiempo
+      rent({ amountPaid: dec(5000) }), // parcial: no
+      rent({ amountPaid: dec(15000) }), // sobrepago: a tiempo; del monto cuenta 10,000
       rent(), // nada
     ]);
-    expect(r?.raw).toBeCloseTo(62.5, 5); // 25,000 / 40,000
+    expect(r?.raw).toBe(50); // 2 de 4
+    expect(r?.detail).toBe("2 de 4 a tiempo · 63% del monto cobrado"); // 25,000 / 40,000
     expect(r?.status).toBe("bad");
   });
 
@@ -218,13 +222,13 @@ describe("computeCollectionRate", () => {
     expect(r?.raw).toBe(100);
   });
 
-  it("el detalle reporta la puntualidad", () => {
+  it("un pago tardío cobra el monto pero no es puntual", () => {
     const r = computeCollectionRate([
       rent({ amountPaid: dec(10000), payments: [{ amount: dec(10000), paymentDate: utc(2026, 2, 1) }] }),
       rent({ amountPaid: dec(10000), payments: [{ amount: dec(10000), paymentDate: utc(2026, 2, 20) }] }),
     ]);
-    expect(r?.raw).toBe(100);
-    expect(r?.detail).toBe("1 de 2 rentas pagadas a tiempo");
+    expect(r?.raw).toBe(50);
+    expect(r?.detail).toBe("1 de 2 a tiempo · 100% del monto cobrado");
   });
 });
 
@@ -319,7 +323,18 @@ describe("computeTenantTurnover", () => {
       period,
     );
     expect(r?.raw).toBe(50); // 2 salidas de 4 pares local-inquilino
-    expect(r?.detail).toBe("2 inquilinos salieron de 4");
+    // Entró solo C: el contrato nuevo de B es renovación.
+    expect(r?.detail).toBe("Entró 1 · salieron 2 de 4");
+  });
+
+  it("renewsPrevious distingue una renovación de una entrada", () => {
+    const old = tenancy({ id: "o", status: "EXPIRED" });
+    const renewal = tenancy({ id: "r", startDate: utc(2026, 0, 1), endDate: utc(2026, 11, 31) });
+    const newcomer = tenancy({ id: "n", lesseeId: "l2", startDate: utc(2026, 0, 1) });
+    const comeback = tenancy({ id: "b", startDate: utc(2027, 0, 1), endDate: utc(2027, 11, 31) });
+    expect(renewsPrevious(renewal, [old, renewal])).toBe(true);
+    expect(renewsPrevious(newcomer, [old, newcomer])).toBe(false);
+    expect(renewsPrevious(comeback, [old, comeback])).toBe(false); // regresó un año después
   });
 
   it("devuelve null sin contratos en el periodo", () => {
@@ -365,21 +380,83 @@ describe("computeMaintenanceCostPerSqm", () => {
   });
 });
 
-describe("computeRoi (margen operativo)", () => {
-  it("devuelve null sin cobros", () => {
-    expect(computeRoi(dec(0), dec(500))).toBeNull();
+describe("allocateUnitNet (neto por local)", () => {
+  const units: AllocationUnit[] = [
+    { id: "u1", propertyId: "p1", area: 60, parentUnitId: null },
+    { id: "u1b", propertyId: "p1", area: null, parentUnitId: "u1" }, // agrupado bajo u1
+    { id: "u2", propertyId: "p1", area: 40, parentUnitId: null },
+  ];
+  const income = new Map([
+    ["u1", dec(20000)],
+    ["u1b", dec(5000)],
+    ["u2", dec(10000)],
+  ]);
+  const direct = new Map([["u2", dec(1000)]]);
+  const shared = new Map([["p1", dec(10000)]]);
+
+  it("reparte los gastos comunes por m² y suma los agrupados al principal", () => {
+    const nets = allocateUnitNet(units, income, direct, shared);
+    const u1 = nets.find((n) => n.unitId === "u1");
+    const u2 = nets.find((n) => n.unitId === "u2");
+    expect(nets).toHaveLength(2);
+    expect(u1?.memberIds).toEqual(["u1", "u1b"]);
+    expect(u1?.sharedCost.toNumber()).toBe(6000); // 60 de 100 m²
+    expect(u1?.net.toNumber()).toBe(19000); // 25,000 − 6,000
+    expect(u2?.sharedCost.toNumber()).toBe(4000);
+    expect(u2?.net.toNumber()).toBe(5000); // 10,000 − 1,000 − 4,000
   });
 
-  it("calcula (cobrado − egresos) / cobrado", () => {
-    const r = computeRoi(dec(100000), dec(30000));
-    expect(r?.raw).toBeCloseTo(70, 5);
+  it("si algún local no tiene área, reparte parejo", () => {
+    const noArea = units.map((u) => (u.id === "u2" ? { ...u, area: null } : u));
+    const nets = allocateUnitNet(noArea, income, direct, shared);
+    expect(nets.every((n) => n.sharedCost.toNumber() === 5000)).toBe(true);
+  });
+
+  it("la suma de netos es lo cobrado menos todos los costos", () => {
+    const nets = allocateUnitNet(units, income, direct, shared);
+    const total = nets.reduce((s, n) => s + n.net.toNumber(), 0);
+    expect(total).toBe(35000 - 1000 - 10000);
+  });
+});
+
+describe("computeNetIncomePerUnit (rentabilidad por local)", () => {
+  const units: AllocationUnit[] = [
+    { id: "u1", propertyId: "p1", area: 60, parentUnitId: null },
+    { id: "u2", propertyId: "p1", area: 40, parentUnitId: null },
+  ];
+  const monthPeriod = buildPeriod(2026, 3, utc(2026, 5, 1));
+
+  it("devuelve null sin locales o sin cobros ni costos", () => {
+    expect(computeNetIncomePerUnit([], monthPeriod)).toBeNull();
+    const empty = allocateUnitNet(units, new Map(), new Map(), new Map());
+    expect(computeNetIncomePerUnit(empty, monthPeriod)).toBeNull();
+  });
+
+  it("promedia el neto entre locales, con el margen en el detalle", () => {
+    const nets = allocateUnitNet(
+      units,
+      new Map([["u1", dec(30000)], ["u2", dec(10000)]]),
+      new Map(),
+      new Map([["p1", dec(10000)]]),
+    );
+    const r = computeNetIncomePerUnit(nets, monthPeriod);
+    expect(r?.raw).toBe(15000); // (40,000 − 10,000) / 2
+    expect(r?.detail).toBe("Promedio de 2 locales al mes · margen 75%");
     expect(r?.status).toBe("good");
   });
 
-  it("puede ser negativo si los egresos superan lo cobrado", () => {
-    const r = computeRoi(dec(10000), dec(25000));
-    expect(r?.raw).toBeCloseTo(-150, 5);
+  it("en vista anual divide entre los meses transcurridos", () => {
+    const nets = allocateUnitNet(units, new Map([["u1", dec(60000)]]), new Map(), new Map());
+    const r = computeNetIncomePerUnit(nets, buildPeriod(2026, undefined, utc(2026, 5, 15)));
+    expect(r?.raw).toBe(5000); // 60,000 / 2 locales / 6 meses
+  });
+
+  it("sin cobros pero con gastos queda en rojo y negativo", () => {
+    const nets = allocateUnitNet(units, new Map(), new Map(), new Map([["p1", dec(4000)]]));
+    const r = computeNetIncomePerUnit(nets, monthPeriod);
+    expect(r?.raw).toBe(-2000);
     expect(r?.status).toBe("bad");
+    expect(r?.detail).toBe("Promedio de 2 locales al mes · sin cobros");
   });
 });
 
