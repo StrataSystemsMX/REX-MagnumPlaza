@@ -2,22 +2,23 @@ import { unstable_cache } from "next/cache";
 import type { Prisma } from "@/generated/prisma/client";
 import { prisma } from "@/server/prisma/client";
 import {
+  allocateUnitNet,
   buildPeriod,
   computeAvgResolutionDays,
   computeAvgVacancyDays,
   computeCollectionRate,
   computeMaintenanceCostPerSqm,
   computeMrr,
+  computeNetIncomePerUnit,
   computeOccupancyRate,
   computeOverdueRate,
   computeRenewalRate,
-  computeRoi,
   computeTenantTurnover,
   dec,
   dueCutoff,
   snapshotAt,
-  sumMoney,
   ZERO,
+  type AllocationUnit,
   type KpiPeriod,
   type KpiSet,
   type ReportScope,
@@ -38,19 +39,39 @@ interface ScopeIds {
   /** Locales que cuentan para ocupación: sin los agrupados bajo otro local. */
   countableUnitIds: string[];
   totalAreaM2: number;
+  /**
+   * Locales de los inmuebles del alcance, para repartir los gastos comunes en
+   * la rentabilidad por local. En alcance de un local: todos los de su inmueble.
+   */
+  allocationUnits: AllocationUnit[];
 }
+
+const ALLOCATION_UNIT_SELECT = {
+  id: true,
+  propertyId: true,
+  area: true,
+  parentUnitId: true,
+} as const;
 
 async function resolveScopeIds(tenantId: string, scope: ReportScope): Promise<ScopeIds> {
   if (scope.type === "unit") {
     const unit = await prisma.unit.findFirst({
       where: { id: scope.id, tenantId, isActive: true },
-      select: { id: true, propertyId: true, area: true, parentUnitId: true },
+      select: ALLOCATION_UNIT_SELECT,
+    });
+    if (!unit) {
+      return { propertyIds: [], unitIds: [], countableUnitIds: [], totalAreaM2: 0, allocationUnits: [] };
+    }
+    const siblings = await prisma.unit.findMany({
+      where: { tenantId, isActive: true, propertyId: unit.propertyId },
+      select: ALLOCATION_UNIT_SELECT,
     });
     return {
-      propertyIds: unit ? [unit.propertyId] : [],
-      unitIds: unit ? [unit.id] : [],
-      countableUnitIds: unit && !unit.parentUnitId ? [unit.id] : [],
-      totalAreaM2: unit?.area ?? 0,
+      propertyIds: [unit.propertyId],
+      unitIds: [unit.id],
+      countableUnitIds: unit.parentUnitId ? [] : [unit.id],
+      totalAreaM2: unit.area ?? 0,
+      allocationUnits: siblings,
     };
   }
 
@@ -72,7 +93,7 @@ async function resolveScopeIds(tenantId: string, scope: ReportScope): Promise<Sc
 
   const units = await prisma.unit.findMany({
     where: { tenantId, isActive: true, propertyId: { in: propertyIds } },
-    select: { id: true, area: true, parentUnitId: true },
+    select: ALLOCATION_UNIT_SELECT,
   });
 
   // Área rentable: suma de los locales; si no la capturaron, el área del inmueble.
@@ -84,6 +105,7 @@ async function resolveScopeIds(tenantId: string, scope: ReportScope): Promise<Sc
     unitIds: units.map((u) => u.id),
     countableUnitIds: units.filter((u) => !u.parentUnitId).map((u) => u.id),
     totalAreaM2: unitArea > 0 ? unitArea : propertyArea,
+    allocationUnits: units,
   };
 }
 
@@ -118,7 +140,7 @@ async function loadPeriodPayments(tenantId: string, unitIds: string[], period: K
       paymentDate: { gte: period.start, lt: period.cutoff },
       rent: { contract: { unitId: { in: unitIds } } },
     },
-    select: { amount: true },
+    select: { amount: true, rent: { select: { contract: { select: { unitId: true } } } } },
   });
 }
 
@@ -141,46 +163,50 @@ async function loadDueRents(tenantId: string, unitIds: string[], period: KpiPeri
   });
 }
 
-/** Mantenimiento completado en el periodo a cargo del dueño (no del inquilino). */
-async function loadCompletedMaintenance(
-  tenantId: string,
-  scope: ReportScope,
-  ids: ScopeIds,
-  period: KpiPeriod,
-) {
+/**
+ * Mantenimiento completado en el periodo en los inmuebles del alcance (con
+ * `unitId` = del local; sin él = de áreas comunes). El filtro de responsable se
+ * aplica al calcular.
+ */
+async function loadCompletedMaintenance(tenantId: string, ids: ScopeIds, period: KpiPeriod) {
   if (ids.propertyIds.length === 0) return [];
   return prisma.maintenance.findMany({
     where: {
       tenantId,
-      ...(scope.type === "unit"
-        ? { unitId: { in: ids.unitIds } }
-        : { propertyId: { in: ids.propertyIds } }),
+      propertyId: { in: ids.propertyIds },
       status: "COMPLETED",
       completedDate: { gte: period.start, lt: period.cutoff },
     },
-    select: { cost: true, responsibility: true, createdAt: true, completedDate: true },
+    select: {
+      propertyId: true,
+      unitId: true,
+      cost: true,
+      responsibility: true,
+      createdAt: true,
+      completedDate: true,
+    },
   });
 }
 
 /**
- * Egresos de los inmuebles del alcance en el periodo: egresos ligados al
- * inmueble (sin los generados desde un mantenimiento, que ya se cuentan por su
- * costo) + predial pagado por el grupo. Para un local solo aplica su
- * mantenimiento.
+ * Gastos comunes por inmueble en el periodo: egresos ligados al inmueble (sin
+ * los generados desde un mantenimiento, que se cuentan por su costo) + predial
+ * pagado por el grupo (no por terceros).
  */
-async function loadPropertyExpenses(
+async function loadSharedCostsByProperty(
   tenantId: string,
-  scope: ReportScope,
-  ids: ScopeIds,
+  propertyIds: string[],
   period: KpiPeriod,
-): Promise<Prisma.Decimal> {
-  if (scope.type === "unit" || ids.propertyIds.length === 0) return ZERO;
+): Promise<Map<string, Prisma.Decimal>> {
+  const out = new Map<string, Prisma.Decimal>();
+  if (propertyIds.length === 0) return out;
 
   const [expenses, cadastral] = await Promise.all([
-    prisma.expense.aggregate({
+    prisma.expense.groupBy({
+      by: ["propertyId"],
       where: {
         tenantId,
-        propertyId: { in: ids.propertyIds },
+        propertyId: { in: propertyIds },
         expenseDate: { gte: period.start, lt: period.cutoff },
         isNotRequired: false,
         NOT: { notes: { contains: "[maintenance:" } },
@@ -190,17 +216,22 @@ async function loadPropertyExpenses(
     prisma.cadastralPayment.findMany({
       where: {
         tenantId,
-        propertyId: { in: ids.propertyIds },
+        propertyId: { in: propertyIds },
         isPaid: true,
         paidByThirdPartyName: null,
         paymentDate: { gte: period.start, lt: period.cutoff },
       },
-      select: { paidAmount: true, totalAmount: true },
+      select: { propertyId: true, paidAmount: true, totalAmount: true },
     }),
   ]);
 
-  const predial = cadastral.reduce((s, c) => s.plus(dec(c.paidAmount ?? c.totalAmount)), ZERO);
-  return dec(expenses._sum.amount).plus(predial);
+  const add = (propertyId: string, amount: Prisma.Decimal) =>
+    out.set(propertyId, (out.get(propertyId) ?? ZERO).plus(amount));
+  for (const e of expenses) {
+    if (e.propertyId) add(e.propertyId, dec(e._sum.amount));
+  }
+  for (const c of cadastral) add(c.propertyId, dec(c.paidAmount ?? c.totalAmount));
+  return out;
 }
 
 // ============================================================================
@@ -216,7 +247,7 @@ export async function getKpiSet(
   const scopeKey = scope.type === "tenant" ? "tenant" : `${scope.type}:${scope.id}`;
   return unstable_cache(
     () => computeKpiSet(tenantId, scope, year, month),
-    ["kpi-set-v2", tenantId, scopeKey, String(year), String(month ?? "")],
+    ["kpi-set-v3", tenantId, scopeKey, String(year), String(month ?? "")],
     { revalidate: 300, tags: [`kpi-${tenantId}`] },
   )();
 }
@@ -240,12 +271,16 @@ async function computeKpiSet(
     }
   };
 
-  const [contracts, payments, dueRents, maintenance, propertyExpenses] = await Promise.all([
+  const [contracts, payments, dueRents, maintenance, sharedCosts] = await Promise.all([
     safe("contracts", () => loadTenancyContracts(tenantId, ids.unitIds), []),
     safe("payments", () => loadPeriodPayments(tenantId, ids.unitIds, period), []),
     safe("rents", () => loadDueRents(tenantId, ids.unitIds, period), []),
-    safe("maintenance", () => loadCompletedMaintenance(tenantId, scope, ids, period), []),
-    safe("expenses", () => loadPropertyExpenses(tenantId, scope, ids, period), ZERO),
+    safe("maintenance", () => loadCompletedMaintenance(tenantId, ids, period), []),
+    safe(
+      "expenses",
+      () => loadSharedCostsByProperty(tenantId, ids.propertyIds, period),
+      new Map<string, Prisma.Decimal>(),
+    ),
   ]);
 
   // Renta contratada vigente al corte (endDate es la medianoche del último día).
@@ -269,8 +304,29 @@ async function computeKpiSet(
   );
 
   const ownerMaintenance = maintenance.filter((m) => m.responsibility !== "LESSEE");
-  const maintenanceCost = ownerMaintenance.reduce((s, m) => s.plus(dec(m.cost)), ZERO);
-  const income = sumMoney(payments);
+
+  // Rentabilidad por local: cobros y mantenimiento del local van directo; el
+  // mantenimiento de áreas comunes se suma a los gastos comunes del inmueble.
+  const incomeByUnit = new Map<string, Prisma.Decimal>();
+  for (const p of payments) {
+    const unitId = p.rent.contract.unitId;
+    incomeByUnit.set(unitId, (incomeByUnit.get(unitId) ?? ZERO).plus(dec(p.amount)));
+  }
+  const directCostByUnit = new Map<string, Prisma.Decimal>();
+  const sharedCostByProperty = new Map(sharedCosts);
+  for (const m of ownerMaintenance) {
+    if (m.unitId) {
+      directCostByUnit.set(m.unitId, (directCostByUnit.get(m.unitId) ?? ZERO).plus(dec(m.cost)));
+    } else {
+      sharedCostByProperty.set(
+        m.propertyId,
+        (sharedCostByProperty.get(m.propertyId) ?? ZERO).plus(dec(m.cost)),
+      );
+    }
+  }
+  const unitNets = allocateUnitNet(ids.allocationUnits, incomeByUnit, directCostByUnit, sharedCostByProperty);
+  const scopedNets =
+    scope.type === "unit" ? unitNets.filter((n) => n.memberIds.includes(scope.id)) : unitNets;
 
   const newContracts = contracts.filter(
     (c) =>
@@ -295,7 +351,7 @@ async function computeKpiSet(
           ownerMaintenance.filter((m) => m.cost !== null),
           ids.totalAreaM2,
         ),
-    roi: computeRoi(income, propertyExpenses.plus(maintenanceCost)),
+    roi: computeNetIncomePerUnit(scopedNets, period),
     renewalRate: computeRenewalRate(contracts, period),
     avgResolutionDays: isUnit ? null : computeAvgResolutionDays(maintenance),
   };

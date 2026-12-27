@@ -34,9 +34,9 @@ const KPI_CONFIG: {
   },
   {
     key: "collectionRate",
-    label: "Cobranza",
+    label: "Cobranza puntual",
     icon: CheckCircle2,
-    description: "% del monto vencido en el periodo que ya se cobró; el detalle muestra cuántas se pagaron a tiempo",
+    description: "Rentas pagadas a tiempo ÷ rentas vencidas del periodo; el detalle muestra el % del monto cobrado",
   },
   {
     key: "overdueRate",
@@ -46,9 +46,10 @@ const KPI_CONFIG: {
   },
   {
     key: "roi",
-    label: "Rentabilidad",
+    label: "Rentabilidad por local",
     icon: BarChart3,
-    description: "(Cobrado − egresos de los inmuebles: egresos ligados, mantenimiento y predial) / cobrado",
+    description:
+      "Ingreso neto promedio por local al mes: cobrado − su mantenimiento − su parte de los gastos comunes (egresos, predial y mantenimiento de áreas comunes, repartidos por m²). El color sigue el margen",
   },
   {
     key: "avgVacancyDays",
@@ -60,7 +61,8 @@ const KPI_CONFIG: {
     key: "tenantTurnover",
     label: "Rotación",
     icon: RefreshCw,
-    description: "% de inquilinos que dejaron el local en el periodo (una renovación no cuenta)",
+    description:
+      "% de inquilinos que dejaron el local en el periodo (una renovación no cuenta); el detalle muestra cuántos entraron y salieron",
   },
   {
     key: "renewalRate",
