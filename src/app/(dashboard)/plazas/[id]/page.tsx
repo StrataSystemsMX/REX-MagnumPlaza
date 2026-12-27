@@ -47,6 +47,11 @@ interface PageProps {
 export default async function PropertyDetailPage({ params, searchParams }: PageProps) {
   const [{ id }, { from, year: yearParam, tab }] = await Promise.all([params, searchParams]);
 
+  // Role gate first: the mobile branch below also renders property data.
+  // Mismo criterio que tenía el reporte por inmueble: solo roles internos.
+  const { tenantId, dbUser } = await requireAuth();
+  await requireInternalRole(dbUser.id);
+
   if (await getIsMobileView()) {
     const monthly = await getMonthlyCollectionsByProperty(currentPeriodStart());
     const property = monthly.properties.find((p) => p.propertyId === id);
@@ -58,10 +63,6 @@ export default async function PropertyDetailPage({ params, searchParams }: PageP
       />
     );
   }
-
-  const { tenantId, dbUser } = await requireAuth();
-  // Mismo criterio que tenía el reporte por inmueble: solo roles internos.
-  await requireInternalRole(dbUser.id);
 
   const currentYear = new Date().getUTCFullYear();
   const year = yearParam && /^\d{4}$/.test(yearParam) ? Number(yearParam) : currentYear;
