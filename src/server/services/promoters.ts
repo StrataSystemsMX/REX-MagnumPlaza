@@ -8,8 +8,10 @@ import { logAudit } from "@/server/services/audit";
 import {
   createPromoterLinkSchema,
   createPromoterSchema,
+  markLeadContactedSchema,
   type CreatePromoterInput,
   type CreatePromoterLinkInput,
+  type MarkLeadContactedInput,
 } from "@/shared/validators/promoter";
 import { randomBytes } from "crypto";
 
@@ -40,6 +42,7 @@ export async function actionCreatePromoter(input: CreatePromoterInput) {
   });
 
   revalidatePath("/promotores");
+  revalidatePath("/plazas", "layout");
   return promoter;
 }
 
@@ -85,6 +88,7 @@ export async function actionCreatePromoterLink(input: CreatePromoterLinkInput) {
   });
 
   revalidatePath("/promotores");
+  revalidatePath("/plazas", "layout");
   return { publicToken };
 }
 
@@ -107,6 +111,7 @@ export async function actionDeactivatePromoterLink(linkId: string) {
   });
 
   revalidatePath("/promotores");
+  revalidatePath("/plazas", "layout");
 }
 
 export async function actionTogglePromoterActive(promoterId: string, isActive: boolean) {
@@ -128,4 +133,31 @@ export async function actionTogglePromoterActive(promoterId: string, isActive: b
   });
 
   revalidatePath("/promotores");
+  revalidatePath("/plazas", "layout");
+}
+
+/** Marca (o desmarca) que ya se le dio seguimiento a un interesado. */
+export async function actionMarkLeadContacted(input: MarkLeadContactedInput) {
+  const { tenantId, dbUser } = await requireAuth();
+  await requirePermission(dbUser.id, "promoter.update");
+
+  const { leadId, contacted } = markLeadContactedSchema.parse(input);
+
+  const result = await prisma.lead.updateMany({
+    where: { id: leadId, tenantId },
+    data: { contacted },
+  });
+  if (result.count === 0) throw new Error("Interesado no encontrado.");
+
+  await logAudit({
+    tenantId,
+    userId: dbUser.id,
+    action: "UPDATE",
+    entityType: "Lead",
+    entityId: leadId,
+    changes: { contacted },
+  });
+
+  revalidatePath("/promotores");
+  revalidatePath("/plazas", "layout");
 }

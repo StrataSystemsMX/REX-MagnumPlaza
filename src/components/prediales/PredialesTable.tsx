@@ -18,7 +18,7 @@ import {
   Trash2,
   Users,
 } from "lucide-react";
-import { useRouter, useSearchParams } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useMemo, useState, useTransition } from "react";
 import { toast } from "sonner";
 import {
@@ -184,6 +184,7 @@ export function PredialesTable({
   canDelete,
 }: Props) {
   const router = useRouter();
+  const pathname = usePathname();
   const searchParams = useSearchParams();
   const [pending, startTransition] = useTransition();
 
@@ -263,7 +264,8 @@ export function PredialesTable({
   function setYearParam(y: string) {
     const params = new URLSearchParams(searchParams.toString());
     params.set("year", y);
-    router.push(`/prediales?${params.toString()}`);
+    // Vive como pestaña de /plazas (?tab=prediales): conserva la ruta actual.
+    router.push(`${pathname}?${params.toString()}`);
   }
 
   function payerLabel(p: CadastralListItem): string {

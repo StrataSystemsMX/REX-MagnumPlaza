@@ -30,6 +30,10 @@ import { NewInvestmentProjectDialog } from "./NewInvestmentProjectDialog";
 import { RegisterInvestmentPaymentDialog } from "./RegisterInvestmentPaymentDialog";
 import { YearNavigator } from "@/components/shared/yearly-matrix/YearlyMatrixParts";
 import { formatMXN } from "@/shared/format-currency";
+import {
+  investmentProjectStatusLabel,
+  investmentProjectStatusVariant,
+} from "@/shared/i18n/enums";
 
 // Alias local: mismo output que la const Intl que existía aquí (2 decimales).
 const mxn = (v: number | string) => formatMXN(v, 2);
@@ -163,22 +167,6 @@ function KpiCard({
 // PROYECTOS DE INVERSIÓN
 // ============================================================================
 
-const PROJECT_STATUS_LABEL: Record<string, string> = {
-  PLANNING: "Planeación",
-  ACTIVE: "Activo",
-  PAUSED: "Pausado",
-  COMPLETED: "Completado",
-  CANCELLED: "Cancelado",
-};
-
-const PROJECT_STATUS_VARIANT: Record<string, "default" | "secondary" | "destructive" | "outline"> = {
-  PLANNING: "secondary",
-  ACTIVE: "default",
-  PAUSED: "outline",
-  COMPLETED: "secondary",
-  CANCELLED: "destructive",
-};
-
 function ProjectsSection({
   projects,
   legalEntities,
@@ -246,8 +234,8 @@ function ProjectCard({ project, canCreate }: { project: InvestmentProjectListIte
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
             <span className="font-semibold">{project.name}</span>
-            <Badge variant={PROJECT_STATUS_VARIANT[project.status] ?? "secondary"} className="text-xs">
-              {PROJECT_STATUS_LABEL[project.status] ?? project.status}
+            <Badge variant={investmentProjectStatusVariant(project.status)} className="text-xs">
+              {investmentProjectStatusLabel(project.status)}
             </Badge>
             <span className={cn(
               "rounded px-1.5 py-0.5 text-xs font-medium",

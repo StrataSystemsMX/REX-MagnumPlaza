@@ -48,6 +48,7 @@ export const ENTITY_CATEGORY: Record<string, AuditCategory> = {
   BudgetLine: "OTROS",
   Promoter: "OTROS",
   PromoterLink: "OTROS",
+  Lead: "OTROS",
   NotificationLog: "OTROS",
   Tenant: "OTROS",
 };
@@ -101,6 +102,7 @@ const ENTITY_LABEL: Record<string, string> = {
   BudgetLine: "Línea de presupuesto",
   Promoter: "Promotor",
   PromoterLink: "Liga de promotor",
+  Lead: "Interesado",
   NotificationLog: "Notificación",
   Tenant: "Configuración",
 };

@@ -46,11 +46,14 @@ export interface InvestmentProjectFilters {
   /** Muestra los proyectos que siguen abiertos (PLANNING/ACTIVE/PAUSED) sin
    *  importar cuándo arrancaron, más los que arrancaron o cerraron en el año. */
   year?: number;
+  /** Solo las obras de este inmueble (ficha del inmueble). Ignora la razón
+   *  social activa: la ficha muestra todo lo del inmueble, como en egresos. */
+  propertyId?: string;
 }
 
 export async function getInvestmentProjects(filters: InvestmentProjectFilters = {}) {
   const { tenantId } = await requireAuth();
-  const activeLegalEntityId = await getActiveLegalEntityId();
+  const activeLegalEntityId = filters.propertyId ? null : await getActiveLegalEntityId();
   const yearStart = filters.year ? new Date(Date.UTC(filters.year, 0, 1)) : null;
   const yearEnd = filters.year ? new Date(Date.UTC(filters.year + 1, 0, 1)) : null;
 
@@ -59,6 +62,7 @@ export async function getInvestmentProjects(filters: InvestmentProjectFilters = 
       tenantId,
       status: { not: "CANCELLED" },
       ...(activeLegalEntityId ? { legalEntityId: activeLegalEntityId } : {}),
+      ...(filters.propertyId ? { propertyId: filters.propertyId } : {}),
       ...(yearStart && yearEnd
         ? {
             OR: [

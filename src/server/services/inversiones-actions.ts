@@ -65,6 +65,7 @@ export async function actionCreateInvestmentProject(
   });
 
   revalidatePath("/inversiones");
+  revalidatePath("/plazas", "layout");
 }
 
 export async function actionRegisterInvestmentPayment(
@@ -123,4 +124,5 @@ export async function actionRegisterInvestmentPayment(
   });
 
   revalidatePath("/inversiones");
+  revalidatePath("/plazas", "layout");
 }

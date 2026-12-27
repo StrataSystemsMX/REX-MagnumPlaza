@@ -13,7 +13,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState, useTransition, type ReactNode } from "react";
+import { useEffect, useMemo, useState, useTransition, type ReactNode } from "react";
 import { toast } from "sonner";
 import { DependentsWarning } from "@/components/historial/DangerConfirmDialog";
 import { PropertyForm } from "@/components/forms/PropertyForm";
@@ -32,9 +32,23 @@ import {
   PropertyMaintenanceTab,
 } from "@/components/properties/detail/PropertyOpsTabs";
 import {
-  PROPERTY_DETAIL_TABS,
+  PropertyBudgetTab,
+  PropertyGuaranteesTab,
+  PropertyInvestmentsTab,
+  PropertyMarketingTab,
+} from "@/components/properties/detail/PropertyAssetsTabs";
+import {
+  PropertyDirectoryTab,
+  PropertyGeneralDocsCard,
+  PropertyHistoryTab,
+  PropertyNoticesTab,
+} from "@/components/properties/detail/PropertyPeopleTabs";
+import {
+  PROPERTY_DETAIL_GROUPS,
+  propertyDetailTabLabel,
   type PropertyDetailTab,
 } from "@/components/properties/detail/property-detail-tabs";
+import { DetailStat as Stat } from "@/components/properties/detail/DetailStat";
 import { YearNavigator } from "@/components/shared/yearly-matrix/YearlyMatrixParts";
 import {
   AlertDialog,
@@ -57,7 +71,6 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type { CadastralListItem, CadastralPropertyOption } from "@/server/services/cadastral-queries";
 import type {
   ExpenseCategoryOption,
@@ -70,6 +83,7 @@ import type { DependentCounts } from "@/server/services/audit-undo";
 import { actionDeleteProperty } from "@/server/services/properties";
 import type { LegalEntityOption } from "@/server/services/properties-queries";
 import type { PropertyAlert, PropertyDetail } from "@/server/services/property-detail-queries";
+import type { PropertyExtras } from "@/server/services/property-extras-queries";
 import { formatMXN } from "@/shared/format-currency";
 import { formatMonthShort } from "@/shared/format-date";
 import { propertyStatusLabel, propertyTypeLabel } from "@/shared/i18n/enums";
@@ -88,6 +102,14 @@ export interface PropertyDetailPerms {
   updateExpense: boolean;
   createMaintenance: boolean;
   updateMaintenance: boolean;
+  createGuarantee: boolean;
+  updateGuarantee: boolean;
+  createInvestment: boolean;
+  updateInvestment: boolean;
+  createPromoterLink: boolean;
+  updatePromoterLink: boolean;
+  /** Historial de cambios: mismo permiso que el Historial global (MASTER/ADMIN). */
+  seeHistory: boolean;
 }
 
 interface Props {
@@ -107,6 +129,7 @@ interface Props {
   expenseProperties: ReadonlyArray<ExpensePropertyOption>;
   maintenances: ReadonlyArray<MaintenanceRow>;
   maintenanceProperties: ReadonlyArray<PropertyForMaintenance>;
+  extras: PropertyExtras;
 }
 
 export function PropertyDetailView(props: Props) {
@@ -158,6 +181,41 @@ export function PropertyDetailView(props: Props) {
 
   const occupancyPct =
     summary.totalUnits > 0 ? Math.round((summary.occupiedUnits / summary.totalUnits) * 100) : 0;
+
+  const { extras } = props;
+  const overdueByLessee = useMemo(() => {
+    const lesseeByContract = new Map(detail.contracts.map((c) => [c.id, c.lesseeId]));
+    const acc: Record<string, number> = {};
+    for (const r of detail.overdueRents) {
+      const lesseeId = lesseeByContract.get(r.contractId);
+      if (lesseeId) acc[lesseeId] = (acc[lesseeId] ?? 0) + r.balance;
+    }
+    return acc;
+  }, [detail.contracts, detail.overdueRents]);
+  const vacantUnits = useMemo(
+    () =>
+      detail.units
+        .filter((u) => u.status === "DISPONIBLE" && !u.isGroupedChild)
+        .map((u) => ({ id: u.id, label: u.label, estimatedRent: u.estimatedRent })),
+    [detail.units],
+  );
+  const counts: Partial<Record<PropertyDetailTab, { n: number; danger?: boolean }>> = {
+    locales: { n: summary.totalUnits },
+    inquilinos: { n: extras.directory.filter((d) => d.isCurrent).length },
+    contratos: { n: detail.contracts.length },
+    ...(extras.guarantees.contractsWithout.length > 0
+      ? { fianzas: { n: extras.guarantees.contractsWithout.length, danger: true } }
+      : {}),
+    ...(extras.marketing.totals.pendingLeads > 0
+      ? { comercializacion: { n: extras.marketing.totals.pendingLeads, danger: true } }
+      : {}),
+    ...(detail.overdueRents.length > 0
+      ? {
+          cobranza: { n: detail.overdueRents.length, danger: true },
+          avisos: { n: Object.keys(overdueByLessee).length, danger: true },
+        }
+      : {}),
+  };
 
   return (
     <div className="space-y-6">
@@ -258,83 +316,135 @@ export function PropertyDetailView(props: Props) {
       </div>
 
       {/* ---------------------------------------------------------------- */}
-      <Tabs value={tab} onValueChange={(v) => changeTab(v as PropertyDetailTab)}>
-        <div className="overflow-x-auto pb-1">
-          <TabsList variant="line">
-            {PROPERTY_DETAIL_TABS.map((t) => (
-              <TabsTrigger key={t.value} value={t.value}>
-                {t.label}
-                {t.value === "locales" ? <Count n={summary.totalUnits} /> : null}
-                {t.value === "contratos" ? <Count n={detail.contracts.length} /> : null}
-                {t.value === "cobranza" && detail.overdueRents.length > 0 ? (
-                  <Count n={detail.overdueRents.length} danger />
-                ) : null}
-              </TabsTrigger>
-            ))}
-          </TabsList>
-        </div>
+      <div className="grid gap-6 lg:grid-cols-[12.5rem_minmax(0,1fr)]">
+        <SectionNav
+          active={tab}
+          onSelect={changeTab}
+          counts={counts}
+          hidden={perms.seeHistory ? [] : ["historial"]}
+        />
 
-        <TabsContent value="resumen" className="space-y-6 pt-2">
-          <AlertsCard alerts={detail.alerts} onGoToTab={changeTab} />
-          <section className="space-y-3">
-            <h2 className="text-sm font-semibold text-muted-foreground">
-              Indicadores clave · {year}
-            </h2>
-            {kpiSlot}
-          </section>
-          <MonthlyTable detail={detail} />
-        </TabsContent>
+        <section aria-label={propertyDetailTabLabel(tab)} className="min-w-0 space-y-6">
+          {tab === "resumen" ? (
+            <>
+              <AlertsCard alerts={detail.alerts} onGoToTab={changeTab} />
+              <section className="space-y-3">
+                <h2 className="text-sm font-semibold text-muted-foreground">
+                  Indicadores clave · {year}
+                </h2>
+                {kpiSlot}
+              </section>
+              <MonthlyTable detail={detail} />
+            </>
+          ) : null}
 
-        <TabsContent value="locales" className="pt-2">
-          <PropertyUnitsTab detail={detail} perms={perms} />
-        </TabsContent>
+          {tab === "locales" ? <PropertyUnitsTab detail={detail} perms={perms} /> : null}
 
-        <TabsContent value="contratos" className="pt-2">
-          <PropertyContractsTab detail={detail} perms={perms} />
-        </TabsContent>
+          {tab === "inquilinos" ? (
+            <PropertyDirectoryTab
+              directory={extras.directory}
+              overdueByLessee={overdueByLessee}
+              isPlaza={property.isPlaza}
+            />
+          ) : null}
 
-        <TabsContent value="cobranza" className="pt-2">
-          <PropertyCollectionsTab detail={detail} perms={perms} />
-        </TabsContent>
+          {tab === "contratos" ? <PropertyContractsTab detail={detail} perms={perms} /> : null}
 
-        <TabsContent value="predial" className="pt-2">
-          <PropertyPredialTab
-            detail={detail}
-            perms={perms}
-            cadastral={props.cadastral}
-            cadastralProperties={props.cadastralProperties}
-            legalEntities={props.legalEntities}
-          />
-        </TabsContent>
+          {tab === "fianzas" ? (
+            <PropertyGuaranteesTab
+              data={extras.guarantees}
+              isPlaza={property.isPlaza}
+              canCreate={perms.createGuarantee}
+              canUpdate={perms.updateGuarantee}
+            />
+          ) : null}
 
-        <TabsContent value="egresos" className="pt-2">
-          <PropertyExpensesTab
-            detail={detail}
-            perms={perms}
-            expenses={props.expenses}
-            categories={props.expenseCategories}
-            properties={props.expenseProperties}
-            legalEntities={props.legalEntities}
-          />
-        </TabsContent>
+          {tab === "comercializacion" ? (
+            <PropertyMarketingTab
+              marketing={extras.marketing}
+              vacantUnits={vacantUnits}
+              canCreate={perms.createPromoterLink}
+              canUpdate={perms.updatePromoterLink}
+            />
+          ) : null}
 
-        <TabsContent value="mantenimiento" className="pt-2">
-          <PropertyMaintenanceTab
-            detail={detail}
-            perms={perms}
-            maintenances={props.maintenances}
-            properties={props.maintenanceProperties}
-          />
-        </TabsContent>
+          {tab === "mantenimiento" ? (
+            <PropertyMaintenanceTab
+              detail={detail}
+              perms={perms}
+              maintenances={props.maintenances}
+              properties={props.maintenanceProperties}
+            />
+          ) : null}
 
-        <TabsContent value="seguro" className="pt-2">
-          <PropertyInsuranceDocsTab
-            detail={detail}
-            perms={perms}
-            onEditProperty={() => setEditOpen(true)}
-          />
-        </TabsContent>
-      </Tabs>
+          {tab === "cobranza" ? <PropertyCollectionsTab detail={detail} perms={perms} /> : null}
+
+          {tab === "avisos" ? (
+            <PropertyNoticesTab
+              overdueRents={detail.overdueRents}
+              contracts={detail.contracts}
+              directory={extras.directory}
+              notifications={extras.notifications}
+              lesseeNames={extras.lesseeNames}
+              canSend={perms.registerPayment}
+            />
+          ) : null}
+
+          {tab === "predial" ? (
+            <PropertyPredialTab
+              detail={detail}
+              perms={perms}
+              cadastral={props.cadastral}
+              cadastralProperties={props.cadastralProperties}
+              legalEntities={props.legalEntities}
+            />
+          ) : null}
+
+          {tab === "egresos" ? (
+            <PropertyExpensesTab
+              detail={detail}
+              perms={perms}
+              expenses={props.expenses}
+              categories={props.expenseCategories}
+              properties={props.expenseProperties}
+              legalEntities={props.legalEntities}
+            />
+          ) : null}
+
+          {tab === "obras" ? (
+            <PropertyInvestmentsTab
+              projects={extras.investments}
+              legalEntities={props.legalEntities}
+              property={{ id: property.id, name: property.name, ownerEntityId: property.ownerEntity.id }}
+              canCreate={perms.createInvestment}
+              canUpdate={perms.updateInvestment}
+            />
+          ) : null}
+
+          {tab === "presupuesto" ? (
+            <PropertyBudgetTab budget={extras.budget} months={detail.months} year={year} />
+          ) : null}
+
+          {tab === "seguro" ? (
+            <>
+              <PropertyInsuranceDocsTab
+                detail={detail}
+                perms={perms}
+                onEditProperty={() => setEditOpen(true)}
+              />
+              <PropertyGeneralDocsCard
+                propertyId={property.id}
+                documents={extras.generalDocuments}
+                canManage={perms.editProperty}
+              />
+            </>
+          ) : null}
+
+          {tab === "historial" && perms.seeHistory ? (
+            <PropertyHistoryTab propertyId={property.id} />
+          ) : null}
+        </section>
+      </div>
 
       {/* ---------------------------------------------------------------- */}
       <Dialog open={editOpen} onOpenChange={setEditOpen}>
@@ -439,6 +549,61 @@ export function PropertyDetailView(props: Props) {
 
 // ============================================================================
 
+function SectionNav({
+  active,
+  onSelect,
+  counts,
+  hidden,
+}: {
+  active: PropertyDetailTab;
+  onSelect: (tab: PropertyDetailTab) => void;
+  counts: Partial<Record<PropertyDetailTab, { n: number; danger?: boolean }>>;
+  hidden: ReadonlyArray<PropertyDetailTab>;
+}) {
+  return (
+    // Menú lateral en pantallas anchas; en angostas se vuelve una fila con scroll.
+    <nav
+      aria-label="Secciones del inmueble"
+      className="flex gap-4 overflow-x-auto pb-1 lg:sticky lg:top-4 lg:flex-col lg:gap-3 lg:self-start lg:overflow-visible lg:pb-0"
+    >
+      {PROPERTY_DETAIL_GROUPS.map((group) => {
+        const tabs = group.tabs.filter((t) => !hidden.includes(t));
+        if (tabs.length === 0) return null;
+        return (
+          <div key={group.label ?? "inicio"} className="flex shrink-0 gap-1 lg:flex-col">
+            {group.label ? (
+              <p className="hidden px-3 pb-0.5 pt-1 text-[11px] font-medium uppercase tracking-wide text-muted-foreground lg:block">
+                {group.label}
+              </p>
+            ) : null}
+            {tabs.map((t) => {
+              const count = counts[t];
+              const isActive = active === t;
+              return (
+                <button
+                  key={t}
+                  type="button"
+                  aria-current={isActive ? "page" : undefined}
+                  onClick={() => onSelect(t)}
+                  className={cn(
+                    "flex items-center justify-between gap-2 whitespace-nowrap rounded-md px-3 py-1.5 text-left text-sm transition-colors",
+                    isActive
+                      ? "bg-primary/10 font-medium text-foreground"
+                      : "text-muted-foreground hover:bg-muted hover:text-foreground",
+                  )}
+                >
+                  {propertyDetailTabLabel(t)}
+                  {count ? <Count n={count.n} danger={count.danger} /> : null}
+                </button>
+              );
+            })}
+          </div>
+        );
+      })}
+    </nav>
+  );
+}
+
 function Count({ n, danger = false }: { n: number; danger?: boolean }) {
   return (
     <span
@@ -449,38 +614,6 @@ function Count({ n, danger = false }: { n: number; danger?: boolean }) {
     >
       {n}
     </span>
-  );
-}
-
-function Stat({
-  label,
-  value,
-  sub,
-  tone = "default",
-}: {
-  label: string;
-  value: string;
-  sub: string;
-  tone?: "default" | "success" | "danger";
-}) {
-  return (
-    <Card size="sm">
-      <CardContent className="space-y-1">
-        <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
-          {label}
-        </p>
-        <p
-          className={cn(
-            "text-lg font-semibold tabular-nums",
-            tone === "danger" && "text-destructive",
-            tone === "success" && "text-emerald-600 dark:text-emerald-400",
-          )}
-        >
-          {value}
-        </p>
-        <p className="text-xs text-muted-foreground">{sub}</p>
-      </CardContent>
-    </Card>
   );
 }
 

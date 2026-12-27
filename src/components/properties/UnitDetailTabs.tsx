@@ -247,7 +247,7 @@ export function UnitDetailTabs({ unit }: Props) {
               </div>
             ))}
             <Link
-              href={`/prediales?propertyId=${unit.property.id}`}
+              href={`/plazas/${unit.property.id}?tab=predial`}
               className="inline-flex items-center gap-1.5 pt-2 text-sm font-medium hover:underline"
             >
               <Receipt className="size-4" />
@@ -260,10 +260,10 @@ export function UnitDetailTabs({ unit }: Props) {
             message="Sin registros de predial para esta propiedad."
             action={
               <Link
-                href={`/prediales?propertyId=${unit.property.id}`}
+                href={`/plazas/${unit.property.id}?tab=predial`}
                 className="text-sm font-medium text-primary hover:underline"
               >
-                Ir a Prediales →
+                Ir al predial del inmueble →
               </Link>
             }
           />

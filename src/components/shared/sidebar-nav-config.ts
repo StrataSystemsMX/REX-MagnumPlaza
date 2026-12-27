@@ -8,14 +8,11 @@ import {
   HandCoins,
   Landmark,
   LayoutDashboard,
-  Receipt,
-  ShieldAlert,
   Target,
   TrendingDown,
   TrendingUp,
   UserSquare2,
   Users2,
-  Wrench,
 } from "lucide-react";
 import type { ComponentType } from "react";
 
@@ -42,6 +39,8 @@ export const NAV_GROUPS: ReadonlyArray<NavGroup> = [
       { href: "/plazas",      label: "Propiedades", icon: Building2 },
       { href: "/contracts",   label: "Contratos",   icon: FileText },
       { href: "/collections", label: "Cobranza",    icon: HandCoins },
+      // Prediales, Mantenimientos y Fianzas son pestañas de Propiedades.
+      { href: "/promotores",  label: "Promotores",  icon: UserSquare2 },
     ],
   },
   {
@@ -50,7 +49,6 @@ export const NAV_GROUPS: ReadonlyArray<NavGroup> = [
       { href: "/ingresos",    label: "Ingresos",    icon: TrendingUp },
       { href: "/egresos",     label: "Egresos",     icon: TrendingDown },
       { href: "/nominas",     label: "Nóminas",     icon: Users2 },
-      { href: "/prediales",   label: "Prediales",   icon: Receipt },
       { href: "/inversiones", label: "Inversiones", icon: Landmark },
       { href: "/prestamos",   label: "Préstamos",   icon: Banknote },
     ],
@@ -62,14 +60,6 @@ export const NAV_GROUPS: ReadonlyArray<NavGroup> = [
       { href: "/presupuesto/comparativo", label: "Real vs Presupuesto", icon: BarChart2 },
       { href: "/cierres/anual",           label: "Cierres Anuales/Mensuales", icon: Archive },
       { href: "/reportes",                label: "Reportes",            icon: FileBarChart },
-    ],
-  },
-  {
-    label: "Activos",
-    items: [
-      { href: "/fianzas",          label: "Fianzas",          icon: ShieldAlert },
-      { href: "/mantenimientos",   label: "Mantenimientos",   icon: Wrench },
-      { href: "/promotores",       label: "Promotores",       icon: UserSquare2 },
     ],
   },
 ];

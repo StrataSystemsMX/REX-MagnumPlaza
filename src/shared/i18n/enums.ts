@@ -8,6 +8,8 @@ import type {
   ExpenseType,
   GuaranteeStatus,
   IncludedService,
+  InvestmentProjectStatus,
+  LeadSource,
   MaintenanceResponsibility,
   MaintenanceStatus,
   MaintenanceType,
@@ -501,3 +503,49 @@ export function includedServiceLabel(s: IncludedService): string {
   }
 }
 
+
+export function investmentProjectStatusLabel(s: InvestmentProjectStatus): string {
+  switch (s) {
+    case "PLANNING":
+      return "Planeación";
+    case "ACTIVE":
+      return "Activo";
+    case "PAUSED":
+      return "Pausado";
+    case "COMPLETED":
+      return "Completado";
+    case "CANCELLED":
+      return "Cancelado";
+    default:
+      return exhaustive(s);
+  }
+}
+
+export function investmentProjectStatusVariant(
+  s: InvestmentProjectStatus,
+): "default" | "secondary" | "destructive" | "outline" {
+  switch (s) {
+    case "ACTIVE":
+      return "default";
+    case "PAUSED":
+      return "outline";
+    case "CANCELLED":
+      return "destructive";
+    case "PLANNING":
+    case "COMPLETED":
+      return "secondary";
+    default:
+      return exhaustive(s);
+  }
+}
+
+export function leadSourceLabel(s: LeadSource): string {
+  switch (s) {
+    case "DIGITAL":
+      return "Digital";
+    case "PHYSICAL":
+      return "Físico";
+    default:
+      return exhaustive(s);
+  }
+}

@@ -7,7 +7,12 @@ import { currentPeriodStart } from "@/shared/mobile/format";
 import { backTarget } from "@/shared/mobile/nav";
 import { getIsMobileView } from "@/server/mobile/viewport";
 import { requireAuth } from "@/server/auth/get-session";
-import { canExportFinancials, getUserRoleCodes, hasPermission } from "@/server/auth/permissions";
+import {
+  canAccessAudit,
+  canExportFinancials,
+  getUserRoleCodes,
+  hasPermission,
+} from "@/server/auth/permissions";
 import {
   getCadastralPayments,
   getPropertiesForCadastralForm,
@@ -25,6 +30,7 @@ import {
 import { getMonthlyCollectionsByProperty } from "@/server/services/payments-queries";
 import { getLegalEntities } from "@/server/services/properties-queries";
 import { getPropertyDetail, getPropertyYears } from "@/server/services/property-detail-queries";
+import { getPropertyExtras } from "@/server/services/property-extras-queries";
 
 interface PageProps {
   params: Promise<{ id: string }>;
@@ -33,8 +39,9 @@ interface PageProps {
 
 /**
  * Detalle de un inmueble (plaza o inmueble individual): todo lo que tiene que
- * ver con él en una sola página — locales, contratos, cobranza, predial,
- * egresos, mantenimiento, seguro y documentos — con las acciones de cada
+ * ver con él en una sola página — locales, inquilinos, contratos, fianzas,
+ * comercialización, mantenimiento, cobranza, avisos, predial, egresos, obras,
+ * presupuesto, seguro, documentos e historial — con las acciones de cada
  * módulo. En Rex móvil se conserva la vista compacta de cobranza.
  */
 export default async function PropertyDetailPage({ params, searchParams }: PageProps) {
@@ -93,6 +100,14 @@ export default async function PropertyDetailPage({ params, searchParams }: PageP
     createMaintenance,
     updateMaintenance,
     canDownloadPdf,
+    extras,
+    createGuarantee,
+    updateGuarantee,
+    createInvestment,
+    updateInvestment,
+    createPromoterLink,
+    updatePromoterLink,
+    seeHistory,
   ] = await Promise.all([
     getPropertyYears(id),
     getKpiSet(tenantId, { type: "property", id }, year),
@@ -117,12 +132,20 @@ export default async function PropertyDetailPage({ params, searchParams }: PageP
     can("maintenance.create"),
     can("maintenance.update"),
     canExportFinancials(dbUser.id),
+    getPropertyExtras(id, year),
+    can("guarantee.create"),
+    can("guarantee.update"),
+    can("investment.create"),
+    can("investment.update"),
+    can("promoter.create"),
+    can("promoter.update"),
+    canAccessAudit(dbUser.id),
   ]);
 
   const availableYears = Array.from(new Set([...years, year, currentYear + 1])).sort(
     (a, b) => b - a,
   );
-  const initialTab = parsePropertyDetailTab(tab);
+  const initialTab = parsePropertyDetailTab(tab, { canSeeHistory: seeHistory });
   const back = from
     ? { href: `/legal-entity/${from}?year=${year}`, label: "Razón social" }
     : {
@@ -150,6 +173,13 @@ export default async function PropertyDetailPage({ params, searchParams }: PageP
         updateExpense,
         createMaintenance,
         updateMaintenance,
+        createGuarantee,
+        updateGuarantee,
+        createInvestment,
+        updateInvestment,
+        createPromoterLink,
+        updatePromoterLink,
+        seeHistory,
       }}
       canDownloadPdf={canDownloadPdf}
       legalEntities={legalEntities}
@@ -160,6 +190,7 @@ export default async function PropertyDetailPage({ params, searchParams }: PageP
       expenseProperties={expenseProperties}
       maintenances={maintenances}
       maintenanceProperties={maintenanceProperties}
+      extras={extras}
     />
   );
 }

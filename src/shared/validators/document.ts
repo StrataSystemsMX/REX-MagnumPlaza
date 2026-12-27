@@ -183,3 +183,23 @@ export function extensionForMaintenanceDocumentMime(
       throw new Error(`MIME no soportado para mantenimiento: ${mime}`);
   }
 }
+
+// Documentos generales del inmueble (escritura, planos, licencias, avalúos…).
+// Se guardan como DocumentType.OTHER con la descripción en `notes`: no hay
+// tipos específicos para escritura/plano y no amerita una migración.
+export const uploadPropertyDocumentSchema = z.object({
+  propertyId: z.string().min(1, "propertyId requerido."),
+  notes: z
+    .string()
+    .trim()
+    .max(200, "La descripción no debe pasar de 200 caracteres.")
+    .optional()
+    .transform((v) => (v ? v : null)),
+  file: maintenanceDocumentFileSchema,
+});
+
+export type UploadPropertyDocumentInput = z.infer<typeof uploadPropertyDocumentSchema>;
+
+export const deletePropertyDocumentSchema = z.object({
+  documentId: z.string().min(1, "documentId requerido."),
+});

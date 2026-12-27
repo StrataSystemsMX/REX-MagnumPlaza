@@ -65,9 +65,11 @@ function templateLabel(code: string | null): string {
 
 interface NotificationLogTableProps {
   logs: ReadonlyArray<NotificationLogRow>;
+  /** recipientId → nombre. Si viene, agrega la columna "Inquilino" (vista por inmueble). */
+  recipientNames?: Readonly<Record<string, string>>;
 }
 
-export function NotificationLogTable({ logs }: NotificationLogTableProps) {
+export function NotificationLogTable({ logs, recipientNames }: NotificationLogTableProps) {
   const [pending, startTransition] = useTransition();
 
   function send(id: string, isRetry: boolean) {
@@ -105,6 +107,7 @@ export function NotificationLogTable({ logs }: NotificationLogTableProps) {
         <TableHeader>
           <TableRow>
             <TableHead className="text-center">Fecha</TableHead>
+            {recipientNames ? <TableHead>Inquilino</TableHead> : null}
             <TableHead>Plantilla</TableHead>
             <TableHead>Canal</TableHead>
             <TableHead className="text-center">Estado</TableHead>
@@ -121,6 +124,11 @@ export function NotificationLogTable({ logs }: NotificationLogTableProps) {
                 <TableCell className="whitespace-nowrap text-center text-xs tabular-nums">
                   {capitalizeFirst(DATETIME.format(l.createdAt))}
                 </TableCell>
+                {recipientNames ? (
+                  <TableCell className="text-sm">
+                    {recipientNames[l.recipientId] ?? "—"}
+                  </TableCell>
+                ) : null}
                 <TableCell className="text-sm">
                   {templateLabel(l.templateCode)}
                 </TableCell>

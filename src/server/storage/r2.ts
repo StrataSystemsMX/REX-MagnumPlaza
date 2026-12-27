@@ -168,6 +168,16 @@ export function r2KeyForPropertyPhoto(
   return `tenants/${tenantId}/properties/${propertyId}/photos/${id}.${ext}`;
 }
 
+/** Punto único de generación de keys para documentos generales de Property. */
+export function r2KeyForPropertyDocument(
+  tenantId: string,
+  propertyId: string,
+  ext: string,
+): string {
+  const id = crypto.randomUUID().replace(/-/g, "");
+  return `tenants/${tenantId}/properties/${propertyId}/documents/${id}.${ext}`;
+}
+
 /** Punto único de generación de keys para fotos de Unit. */
 export function r2KeyForUnitPhoto(
   tenantId: string,

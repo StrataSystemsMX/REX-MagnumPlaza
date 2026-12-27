@@ -10,7 +10,7 @@ import { formatMXN } from "@/shared/format-currency";
 import { formatPeriodLong } from "@/shared/format-date";
 import { isPlaza } from "@/shared/i18n/unit-label";
 
-function levelFromStatus(status: LesseeOverdueRent["status"]): ReminderLevel {
+export function levelFromStatus(status: LesseeOverdueRent["status"]): ReminderLevel {
   if (status === "OVERDUE_2M") return "2M";
   if (status === "OVERDUE_3M") return "3M";
   return "1M";

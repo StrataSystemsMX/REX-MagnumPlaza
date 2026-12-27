@@ -51,6 +51,7 @@ export async function actionCreateGuarantee(input: CreateGuaranteeInput) {
   });
 
   revalidatePath("/fianzas");
+  revalidatePath("/plazas", "layout");
   revalidatePath(`/contracts/${data.contractId}`);
   return guarantee;
 }
@@ -144,6 +145,7 @@ export async function actionReturnGuarantee(input: ReturnGuaranteeInput) {
   });
 
   revalidatePath("/fianzas");
+  revalidatePath("/plazas", "layout");
   revalidatePath("/mantenimientos");
   revalidatePath(`/contracts/${guarantee.contractId}`);
 }

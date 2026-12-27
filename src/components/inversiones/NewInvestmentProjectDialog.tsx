@@ -47,9 +47,18 @@ interface PropertyOption {
 interface Props {
   legalEntities: ReadonlyArray<LegalEntityOption>;
   properties: ReadonlyArray<PropertyOption>;
+  /** Desde la ficha del inmueble: el proyecto nace ligado a ese inmueble. */
+  defaultPropertyId?: string;
+  /** Razón social sugerida (la dueña del inmueble). */
+  defaultLegalEntityId?: string;
 }
 
-export function NewInvestmentProjectDialog({ legalEntities, properties }: Props) {
+export function NewInvestmentProjectDialog({
+  legalEntities,
+  properties,
+  defaultPropertyId,
+  defaultLegalEntityId,
+}: Props) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [pending, startTransition] = useTransition();
@@ -64,8 +73,8 @@ export function NewInvestmentProjectDialog({ legalEntities, properties }: Props)
 
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
-  const [legalEntityId, setLegalEntityId] = useState("");
-  const [propertyId, setPropertyId] = useState("_none");
+  const [legalEntityId, setLegalEntityId] = useState(defaultLegalEntityId ?? "");
+  const [propertyId, setPropertyId] = useState(defaultPropertyId ?? "_none");
   const [budgetAmount, setBudgetAmount] = useState("");
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
@@ -73,8 +82,8 @@ export function NewInvestmentProjectDialog({ legalEntities, properties }: Props)
   const [notes, setNotes] = useState("");
 
   function reset() {
-    setName(""); setDescription(""); setLegalEntityId("");
-    setPropertyId("_none"); setBudgetAmount(""); setStartDate("");
+    setName(""); setDescription(""); setLegalEntityId(defaultLegalEntityId ?? "");
+    setPropertyId(defaultPropertyId ?? "_none"); setBudgetAmount(""); setStartDate("");
     setEndDate(""); setStatus("ACTIVE"); setNotes("");
   }
 

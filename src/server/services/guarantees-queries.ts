@@ -89,8 +89,9 @@ export async function getGuarantees(filters: GuaranteeFilters = {}) {
 
 export type GuaranteeRow = Awaited<ReturnType<typeof getGuarantees>>[number];
 
-/** Contratos activos sin fianza registrada — para el formulario de alta. */
-export async function getContractsWithoutGuarantee() {
+/** Contratos activos sin fianza registrada — para el formulario de alta.
+ *  Con `propertyId`, solo los de los locales de ese inmueble (ficha). */
+export async function getContractsWithoutGuarantee(propertyId?: string) {
   const { tenantId } = await requireAuth();
 
   const contractsWithGuarantee = await prisma.guarantee.findMany({
@@ -104,6 +105,7 @@ export async function getContractsWithoutGuarantee() {
     where: {
       tenantId,
       status: { in: ["ACTIVE", "DRAFT"] },
+      ...(propertyId ? { unit: { propertyId } } : {}),
       ...(excludeIds.length > 0 ? { id: { notIn: excludeIds } } : {}),
     },
     orderBy: { startDate: "desc" },

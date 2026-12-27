@@ -17,6 +17,13 @@ export const createPromoterLinkSchema = z.object({
 });
 export type CreatePromoterLinkInput = z.infer<typeof createPromoterLinkSchema>;
 
+// Seguimiento de un interesado desde la ficha del inmueble.
+export const markLeadContactedSchema = z.object({
+  leadId: z.string().min(1),
+  contacted: z.boolean(),
+});
+export type MarkLeadContactedInput = z.infer<typeof markLeadContactedSchema>;
+
 // Captura pública de un interesado desde la página de la vacante ("Me interesa").
 // El token identifica la liga; tenantId/promoterLinkId se derivan en el servidor.
 export const captureLeadSchema = z.object({
