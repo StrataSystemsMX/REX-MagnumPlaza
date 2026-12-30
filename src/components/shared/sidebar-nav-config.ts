@@ -3,6 +3,7 @@ import {
   Banknote,
   BarChart2,
   Building2,
+  CalendarDays,
   FileBarChart,
   FileText,
   HandCoins,
@@ -39,6 +40,7 @@ export const NAV_GROUPS: ReadonlyArray<NavGroup> = [
       { href: "/plazas",      label: "Propiedades", icon: Building2 },
       { href: "/contracts",   label: "Contratos",   icon: FileText },
       { href: "/collections", label: "Cobranza",    icon: HandCoins },
+      { href: "/calendario",  label: "Calendario",  icon: CalendarDays },
       // Prediales, Mantenimientos y Fianzas se ven dentro de cada inmueble.
       { href: "/promotores",  label: "Promotores",  icon: UserSquare2 },
     ],

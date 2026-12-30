@@ -1,4 +1,4 @@
-import { FileText, LogOut, TrendingDown, Users, Wrench } from "lucide-react";
+import { CalendarDays, FileText, LogOut, TrendingDown, Users, Wrench } from "lucide-react";
 import type { ComponentType, ReactNode } from "react";
 import { SignOutButton } from "@clerk/nextjs";
 import { ViewSwitchButton } from "@/components/mobile/ViewSwitchButton";
@@ -41,6 +41,7 @@ export function MobileMore({
             </MobilePill>
           ) : null}
         </Row>
+        <Row href="/calendario" icon={CalendarDays} label="Calendario" />
         <Row href="/lessees" icon={Users} label="Inquilinos">
           <span className="text-[13px] text-muted-foreground">{counts.lessees}</span>
         </Row>
