@@ -319,7 +319,8 @@ export function computeOverdueRate(
   return {
     raw: rate * 100,
     formatted: `${(rate * 100).toFixed(1)}%`,
-    detail: `${formatMXN(overdue.toNumber())} vencido`,
+    // El detalle dice contra qué se compara el %: lo que falta por cobrar de lo que ya debió pagarse.
+    detail: `Rentas vencidas sin pagar: ${formatMXNCompact(overdue.toNumber())} de ${formatMXNCompact(billed.toNumber())}`,
     status: rate <= 0.05 ? "good" : rate <= 0.15 ? "warning" : "bad",
   };
 }

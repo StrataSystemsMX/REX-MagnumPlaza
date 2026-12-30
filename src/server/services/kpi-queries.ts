@@ -247,7 +247,7 @@ export async function getKpiSet(
   const scopeKey = scope.type === "tenant" ? "tenant" : `${scope.type}:${scope.id}`;
   return unstable_cache(
     () => computeKpiSet(tenantId, scope, year, month),
-    ["kpi-set-v3", tenantId, scopeKey, String(year), String(month ?? "")],
+    ["kpi-set-v4", tenantId, scopeKey, String(year), String(month ?? "")],
     { revalidate: 300, tags: [`kpi-${tenantId}`] },
   )();
 }

@@ -1,4 +1,5 @@
 import {
+  AlertOctagon,
   AlertTriangle,
   BarChart3,
   CheckCircle2,
@@ -9,10 +10,15 @@ import {
   Timer,
   TrendingUp,
   Wrench,
+  type LucideIcon,
 } from "lucide-react";
-import type { KpiSet, KpiValue } from "@/server/services/kpi-queries";
+import { ToneBadge, type Tone } from "@/components/shared/ToneBadge";
+import { Card } from "@/components/ui/card";
+import { Progress } from "@/components/ui/progress";
+import type { KpiSet, KpiStatus, KpiValue } from "@/server/services/kpi-queries";
+import { cn } from "@/shared/utils";
 
-type KpiKey = keyof KpiSet;
+export type KpiKey = keyof KpiSet;
 
 export const KPI_CONFIG: {
   key: KpiKey;
@@ -42,7 +48,8 @@ export const KPI_CONFIG: {
     key: "overdueRate",
     label: "Cartera vencida",
     icon: AlertTriangle,
-    description: "Saldo vencido (sin intereses) / monto exigible de las rentas vencidas del periodo",
+    description:
+      "Dinero de rentas que ya vencieron y no se ha cobrado. El % es cuánto falta por cobrar de todo lo que ya debió pagarse en el periodo (sin intereses). Entre más bajo, mejor: la meta es 5% o menos",
   },
   {
     key: "roi",
@@ -84,88 +91,135 @@ export const KPI_CONFIG: {
   },
 ];
 
-const STATUS_STYLES: Record<
-  NonNullable<KpiValue["status"]>,
-  { border: string; icon: string; value: string }
+// ─── Tarjeta única de KPI ────────────────────────────────────────────────────
+// La usan el dashboard (grupos Principales y Operación), /reportes y la ficha
+// del inmueble. El semáforo se traduce a un tono de ToneBadge.
+
+const STATUS_UI: Record<
+  Exclude<KpiStatus, "neutral">,
+  { label: string; icon: LucideIcon; tone: Tone; chip: string; bar: string }
 > = {
   good: {
-    border: "border-l-emerald-500",
-    icon: "text-emerald-600 dark:text-emerald-400",
-    value: "text-emerald-700 dark:text-emerald-400",
+    label: "En meta",
+    icon: CheckCircle2,
+    tone: "success",
+    chip: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400",
+    bar: "[&_[data-slot=progress-indicator]]:bg-emerald-500",
   },
   warning: {
-    border: "border-l-amber-500",
-    icon: "text-amber-600 dark:text-amber-400",
-    value: "text-amber-700 dark:text-amber-400",
+    label: "Atención",
+    icon: AlertTriangle,
+    tone: "warning",
+    chip: "bg-amber-500/15 text-amber-700 dark:text-amber-400",
+    bar: "[&_[data-slot=progress-indicator]]:bg-amber-500",
   },
   bad: {
-    border: "border-l-red-500",
-    icon: "text-red-600 dark:text-red-400",
-    value: "text-red-700 dark:text-red-400",
-  },
-  neutral: {
-    border: "border-l-slate-400",
-    icon: "text-muted-foreground",
-    value: "text-foreground",
+    label: "Crítico",
+    icon: AlertOctagon,
+    tone: "danger",
+    chip: "bg-red-500/10 text-red-600 dark:text-red-400",
+    bar: "[&_[data-slot=progress-indicator]]:bg-red-500",
   },
 };
 
-function KpiCard({
-  label,
-  description,
-  icon: Icon,
-  kpi,
-}: {
-  label: string;
-  description: string;
-  icon: typeof Home;
-  kpi: KpiValue | null;
-}) {
-  if (!kpi) {
-    return (
-      <div className="flex flex-col gap-1.5 rounded-lg border border-l-4 border-l-slate-200 bg-card p-4 opacity-40 dark:border-l-slate-700">
-        <div className="flex items-center gap-2">
-          <Icon className="size-3.5 text-muted-foreground/40" strokeWidth={1.75} />
-          <span className="text-xs font-medium text-muted-foreground">{label}</span>
-        </div>
-        <p className="text-2xl font-semibold leading-none text-muted-foreground">—</p>
-        <p className="text-xs text-muted-foreground">Sin datos</p>
-      </div>
-    );
-  }
+/** KPIs en porcentaje: la tarjeta grande les agrega barra de avance. */
+const PERCENT_KPIS: ReadonlySet<KpiKey> = new Set(["occupancyRate", "collectionRate", "overdueRate"]);
 
-  const s = STATUS_STYLES[kpi.status];
+function kpiConfig(key: KpiKey) {
+  const cfg = KPI_CONFIG.find((c) => c.key === key);
+  if (!cfg) throw new Error(`KPI sin configuración: ${key}`);
+  return cfg;
+}
 
+function KpiStatusBadge({ status }: { status: KpiStatus }) {
+  if (status === "neutral") return null;
+  const ui = STATUS_UI[status];
   return (
-    <div
-      className={`flex flex-col gap-1.5 rounded-lg border border-l-4 ${s.border} bg-card p-4 shadow-sm`}
-      title={description}
-    >
-      <div className="flex items-center gap-2">
-        <Icon className={`size-3.5 ${s.icon} shrink-0`} strokeWidth={1.75} />
-        <span className="text-xs font-medium text-muted-foreground">{label}</span>
-      </div>
-      <p className={`text-2xl font-semibold tabular-nums leading-none ${s.value}`}>
-        {kpi.formatted}
-      </p>
-      {kpi.detail && (
-        <p className="truncate text-xs text-muted-foreground">{kpi.detail}</p>
-      )}
-    </div>
+    <ToneBadge tone={ui.tone} icon={ui.icon}>
+      {ui.label}
+    </ToneBadge>
   );
 }
 
-export function KpiGrid({ kpiSet }: { kpiSet: KpiSet }) {
+/** `compact`: número más chico y sin barra (grupo Operación, reportes, ficha). */
+export function KpiCard({
+  kpiKey,
+  kpi,
+  compact = false,
+}: {
+  kpiKey: KpiKey;
+  kpi: KpiValue | null;
+  compact?: boolean;
+}) {
+  const cfg = kpiConfig(kpiKey);
+  const Icon = cfg.icon;
+  const ui = kpi && kpi.status !== "neutral" ? STATUS_UI[kpi.status] : null;
   return (
-    <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
-      {KPI_CONFIG.map(({ key, label, icon, description }) => (
-        <KpiCard
-          key={key}
-          label={label}
-          icon={icon}
-          description={description}
-          kpi={kpiSet[key] as KpiValue | null}
+    <Card className={compact ? "gap-2 p-4" : "gap-3 p-5"} title={cfg.description}>
+      <div className={cn("flex min-w-0 items-center", compact ? "gap-2" : "gap-2.5")}>
+        <span
+          className={cn(
+            "flex shrink-0 items-center justify-center rounded-lg",
+            compact ? "size-8" : "size-9",
+            ui?.chip ?? "bg-primary/10 text-primary",
+          )}
+        >
+          <Icon className="size-4" />
+        </span>
+        {/* Wraps instead of truncating: narrow grids (property page) still show the full name. */}
+        <span className="line-clamp-2 text-sm leading-tight font-medium text-muted-foreground">{cfg.label}</span>
+      </div>
+      <div className="flex flex-wrap items-end justify-between gap-x-2 gap-y-1">
+        <p
+          className={cn(
+            "font-semibold tracking-tight tabular-nums",
+            compact ? "text-2xl" : "text-3xl",
+            !kpi && "text-muted-foreground",
+          )}
+        >
+          {kpi?.formatted ?? "—"}
+        </p>
+        {kpi ? (
+          <span className="pb-1">
+            <KpiStatusBadge status={kpi.status} />
+          </span>
+        ) : null}
+      </div>
+      {!compact && PERCENT_KPIS.has(kpiKey) ? (
+        <Progress
+          value={kpi ? Math.min(Math.max(kpi.raw, 0), 100) : 0}
+          aria-label={cfg.label}
+          className={cn("[&_[data-slot=progress-track]]:h-1.5", ui?.bar)}
         />
+      ) : null}
+      <p className="line-clamp-2 text-xs text-muted-foreground">{kpi?.detail ?? "Sin datos suficientes"}</p>
+    </Card>
+  );
+}
+
+// Literal classes so Tailwind generates them.
+const GRID_COLUMNS = {
+  3: "grid gap-4 sm:grid-cols-2 xl:grid-cols-3",
+  4: "grid gap-4 sm:grid-cols-2 xl:grid-cols-4",
+  5: "grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5",
+} as const;
+
+/** Rejilla de KPIs. Sin `keys` pinta los 10 en el orden de KPI_CONFIG. */
+export function KpiGrid({
+  kpiSet,
+  keys = KPI_CONFIG.map((c) => c.key),
+  columns = 5,
+  compact = true,
+}: {
+  kpiSet: KpiSet;
+  keys?: ReadonlyArray<KpiKey>;
+  columns?: keyof typeof GRID_COLUMNS;
+  compact?: boolean;
+}) {
+  return (
+    <div className={GRID_COLUMNS[columns]}>
+      {keys.map((key) => (
+        <KpiCard key={key} kpiKey={key} kpi={kpiSet[key]} compact={compact} />
       ))}
     </div>
   );

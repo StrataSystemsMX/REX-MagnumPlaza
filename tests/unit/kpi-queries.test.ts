@@ -273,6 +273,9 @@ describe("computeOverdueRate", () => {
     ]);
     expect(r?.raw).toBeCloseTo(30, 5); // 6,000 / 20,000
     expect(r?.status).toBe("bad");
+    // El detalle explica el %: cuánto falta por cobrar y de qué total.
+    // Intl uses non-breaking spaces in compact notation; normalize before comparing.
+    expect(r?.detail?.replace(/\s/g, " ")).toBe("Rentas vencidas sin pagar: $6 k de $20 k");
   });
 
   it("sin saldo vencido está en verde", () => {

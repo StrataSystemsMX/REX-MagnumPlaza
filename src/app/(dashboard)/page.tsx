@@ -1,7 +1,6 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import {
-  CollectionsCard,
   HeroKpis,
   OperationsKpis,
   PredialCard,
@@ -17,7 +16,6 @@ import { timed } from "@/server/perf/timed";
 import {
   getCalendarEvents,
   getPredialSummary,
-  getRentTotalsByMonth,
 } from "@/server/services/calendar-queries";
 import { getKpiSet, type ReportScope } from "@/server/services/kpi-queries";
 import { getMobileDashboardData } from "@/server/services/mobile-queries";
@@ -109,10 +107,9 @@ export default async function DashboardPage({ searchParams }: PageProps) {
 
   const legalEntityId = legalEntityParam ?? null;
   const todayStart = new Date(Date.UTC(currentYear, currentMonth, now.getUTCDate()));
-  const [kpiSet, predialSummary, rentTotals, upcoming, tenant] = await Promise.all([
+  const [kpiSet, predialSummary, upcoming] = await Promise.all([
     timed("dashboard:kpiSet", () => getKpiSet(dbUser.tenantId, kpiScope, currentYear, kpiMonth)),
     timed("dashboard:predial", () => getPredialSummary(currentYear, legalEntityId, now)),
-    timed("dashboard:rentTotals", () => getRentTotalsByMonth(currentYear, legalEntityId)),
     timed("dashboard:upcoming", () =>
       getCalendarEvents(
         { from: todayStart, to: new Date(todayStart.getTime() + (UPCOMING_DAYS + 1) * 86_400_000) },
@@ -120,7 +117,6 @@ export default async function DashboardPage({ searchParams }: PageProps) {
         now,
       ),
     ),
-    prisma.tenant.findUnique({ where: { id: dbUser.tenantId }, select: { name: true } }),
   ]);
 
   return (
@@ -128,12 +124,7 @@ export default async function DashboardPage({ searchParams }: PageProps) {
 
       {/* ── Header ── */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight">Dashboard</h1>
-          <p className="text-sm text-muted-foreground">
-            {tenant?.name ? `${tenant.name} · ` : ""}Indicadores clave · {periodLabel}
-          </p>
-        </div>
+        <h1 className="text-2xl font-semibold tracking-tight">Dashboard</h1>
 
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex rounded-lg bg-muted p-1 text-sm">
@@ -175,23 +166,14 @@ export default async function DashboardPage({ searchParams }: PageProps) {
         </div>
       </div>
 
-      {/* ── Indicadores principales ── */}
+      {/* ── KPIs: grupo Principales y grupo Operación ── */}
       <HeroKpis kpiSet={kpiSet} />
+      <OperationsKpis kpiSet={kpiSet} />
 
-      <div className="grid gap-6 xl:grid-cols-3">
-        <CollectionsCard
-          className="xl:col-span-2"
-          year={currentYear}
-          months={rentTotals}
-          currentMonth={currentMonth}
-          highlightMonth={mode === "mensual" ? selectedMonth : undefined}
-        />
-        <PredialCard year={currentYear} summary={predialSummary} />
-      </div>
-
+      {/* ── Próximas fechas y prediales ── */}
       <div className="grid gap-6 xl:grid-cols-3">
         <UpcomingCard className="xl:col-span-2" events={upcoming} days={UPCOMING_DAYS} />
-        <OperationsKpis kpiSet={kpiSet} />
+        <PredialCard year={currentYear} summary={predialSummary} />
       </div>
 
     </div>
