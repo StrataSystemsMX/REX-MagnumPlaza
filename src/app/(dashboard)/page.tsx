@@ -1,6 +1,12 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { KpiGrid } from "@/components/reports/KpiGrid";
+import {
+  CollectionsCard,
+  HeroKpis,
+  OperationsKpis,
+  PredialCard,
+  UpcomingCard,
+} from "@/components/dashboard/DashboardHome";
 import { MobileDashboard } from "@/components/mobile/MobileDashboard";
 import { getActiveLegalEntityId } from "@/server/auth/active-legal-entity";
 import { requireAuth } from "@/server/auth/get-session";
@@ -8,12 +14,20 @@ import { getUserRoleCodes, hasPermission } from "@/server/auth/permissions";
 import { getIsMobileView } from "@/server/mobile/viewport";
 import { prisma } from "@/server/prisma/client";
 import { timed } from "@/server/perf/timed";
+import {
+  getCalendarEvents,
+  getPredialSummary,
+  getRentTotalsByMonth,
+} from "@/server/services/calendar-queries";
 import { getKpiSet, type ReportScope } from "@/server/services/kpi-queries";
 import { getMobileDashboardData } from "@/server/services/mobile-queries";
 
 // ─── Constantes ──────────────────────────────────────────────────────────────
 
 type Mode = "anual" | "mensual";
+
+/** Ventana de "Próximos vencimientos". */
+const UPCOMING_DAYS = 30;
 
 const MONTHS = [
   "Enero","Febrero","Marzo","Abril","Mayo","Junio",
@@ -93,18 +107,32 @@ export default async function DashboardPage({ searchParams }: PageProps) {
     : { type: "tenant" };
   const kpiMonth = mode === "mensual" ? selectedMonth + 1 : undefined;
 
-  const kpiSet = await timed("dashboard:kpiSet", () =>
-    getKpiSet(dbUser.tenantId, kpiScope, currentYear, kpiMonth),
-  );
+  const legalEntityId = legalEntityParam ?? null;
+  const todayStart = new Date(Date.UTC(currentYear, currentMonth, now.getUTCDate()));
+  const [kpiSet, predialSummary, rentTotals, upcoming, tenant] = await Promise.all([
+    timed("dashboard:kpiSet", () => getKpiSet(dbUser.tenantId, kpiScope, currentYear, kpiMonth)),
+    timed("dashboard:predial", () => getPredialSummary(currentYear, legalEntityId, now)),
+    timed("dashboard:rentTotals", () => getRentTotalsByMonth(currentYear, legalEntityId)),
+    timed("dashboard:upcoming", () =>
+      getCalendarEvents(
+        { from: todayStart, to: new Date(todayStart.getTime() + (UPCOMING_DAYS + 1) * 86_400_000) },
+        legalEntityId,
+        now,
+      ),
+    ),
+    prisma.tenant.findUnique({ where: { id: dbUser.tenantId }, select: { name: true } }),
+  ]);
 
   return (
-    <div className="space-y-8">
+    <div className="space-y-6">
 
       {/* ── Header ── */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="text-2xl font-bold">Dashboard</h1>
-          <p className="text-sm text-muted-foreground">Indicadores clave · {periodLabel}</p>
+          <h1 className="text-2xl font-semibold tracking-tight">Dashboard</h1>
+          <p className="text-sm text-muted-foreground">
+            {tenant?.name ? `${tenant.name} · ` : ""}Indicadores clave · {periodLabel}
+          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -147,8 +175,24 @@ export default async function DashboardPage({ searchParams }: PageProps) {
         </div>
       </div>
 
-      {/* ── Indicadores clave ── */}
-      <KpiGrid kpiSet={kpiSet} />
+      {/* ── Indicadores principales ── */}
+      <HeroKpis kpiSet={kpiSet} />
+
+      <div className="grid gap-6 xl:grid-cols-3">
+        <CollectionsCard
+          className="xl:col-span-2"
+          year={currentYear}
+          months={rentTotals}
+          currentMonth={currentMonth}
+          highlightMonth={mode === "mensual" ? selectedMonth : undefined}
+        />
+        <PredialCard year={currentYear} summary={predialSummary} />
+      </div>
+
+      <div className="grid gap-6 xl:grid-cols-3">
+        <UpcomingCard className="xl:col-span-2" events={upcoming} days={UPCOMING_DAYS} />
+        <OperationsKpis kpiSet={kpiSet} />
+      </div>
 
     </div>
   );

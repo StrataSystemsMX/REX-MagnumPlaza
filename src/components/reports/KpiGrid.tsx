@@ -14,7 +14,7 @@ import type { KpiSet, KpiValue } from "@/server/services/kpi-queries";
 
 type KpiKey = keyof KpiSet;
 
-const KPI_CONFIG: {
+export const KPI_CONFIG: {
   key: KpiKey;
   label: string;
   icon: typeof Home;

@@ -1,3 +1,5 @@
+import { formatDate } from "@/shared/format-date";
+
 // Helpers puros del calendario y del resumen de prediales. Viven en shared para
 // que los usen el servidor (queries), los Client Components y las pruebas.
 //
@@ -112,6 +114,12 @@ export function monthGridRange(ym: YearMonth): { from: Date; to: Date } {
   const from = new Date(`${firstDay}T00:00:00.000Z`);
   const to = new Date(new Date(`${lastDay}T00:00:00.000Z`).getTime() + 86_400_000);
   return { from, to };
+}
+
+/** "Mié 30 dic 2026" — encabezado de un día del calendario. */
+export function formatDayHeading(iso: string): string {
+  const weekday = WEEKDAY_SHORT[(new Date(`${iso}T00:00:00.000Z`).getUTCDay() + 6) % 7];
+  return `${weekday} ${formatDate(iso)}`;
 }
 
 /** Pagado, vencido (la fecha ya pasó) o pendiente. */

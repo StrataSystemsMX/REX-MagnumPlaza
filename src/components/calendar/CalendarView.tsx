@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import {
   CALENDAR_EVENT_KINDS,
   CALENDAR_KIND_LABEL,
+  formatDayHeading,
   groupEventsByDay,
   WEEKDAY_SHORT,
   type CalendarDay,
@@ -180,7 +181,7 @@ export function CalendarView({ title, weeks, events, today, prevHref, nextHref, 
               agendaDays.map((d) => (
                 <div key={d.date} className="px-2 py-3">
                   <p className="px-2 pb-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                    {dayHeading(d.date)}
+                    {formatDayHeading(d.date)}
                   </p>
                   {(byDay.get(d.date) ?? []).map((e) => (
                     <EventRow key={e.id} event={e} showKind />
@@ -196,7 +197,7 @@ export function CalendarView({ title, weeks, events, today, prevHref, nextHref, 
             <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
               {selected === today ? "Hoy" : "Día seleccionado"}
             </p>
-            <h2 className="text-lg font-semibold">{dayHeading(selected)}</h2>
+            <h2 className="text-lg font-semibold">{formatDayHeading(selected)}</h2>
           </div>
           <div className="max-h-[70vh] space-y-4 overflow-y-auto p-2">
             {selectedEvents.length === 0 ? (
@@ -239,11 +240,6 @@ export function CalendarView({ title, weeks, events, today, prevHref, nextHref, 
       </div>
     </div>
   );
-}
-
-function dayHeading(iso: string): string {
-  const weekday = WEEKDAY_SHORT[(new Date(`${iso}T00:00:00.000Z`).getUTCDay() + 6) % 7];
-  return `${weekday} ${formatDate(iso)}`;
 }
 
 function DayCell({
