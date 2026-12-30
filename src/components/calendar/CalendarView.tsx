@@ -69,7 +69,6 @@ export function CalendarView({ title, weeks, events, today, prevHref, nextHref, 
   }
 
   const selectedEvents = byDay.get(selected) ?? [];
-  const agendaDays = monthDays.filter((d) => byDay.has(d.date));
 
   return (
     <div className="space-y-6">
@@ -124,7 +123,8 @@ export function CalendarView({ title, weeks, events, today, prevHref, nextHref, 
       </div>
 
       <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_22rem]">
-        <section className="overflow-hidden rounded-xl border bg-card shadow-sm">
+        {/* @container: the grid adapts to the card's width, not the screen's. */}
+        <section className="@container overflow-hidden rounded-xl border bg-card shadow-sm">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b px-4 py-3">
             <h2 className="text-lg font-semibold">{title}</h2>
             <div className="flex flex-wrap gap-1.5" role="group" aria-label="Tipos de fecha">
@@ -150,8 +150,8 @@ export function CalendarView({ title, weeks, events, today, prevHref, nextHref, 
             </div>
           </div>
 
-          {/* Cuadrícula del mes (pantallas medianas en adelante) */}
-          <div className="hidden md:block">
+          {/* Cuadrícula del mes: siempre en forma de calendario */}
+          <div>
             <div className="grid grid-cols-7 border-b bg-muted/30 text-xs font-medium text-muted-foreground">
               {WEEKDAY_SHORT.map((d) => (
                 <div key={d} className="px-2 py-2 text-center">
@@ -173,26 +173,9 @@ export function CalendarView({ title, weeks, events, today, prevHref, nextHref, 
             </div>
           </div>
 
-          {/* Agenda del mes (teléfonos) */}
-          <div className="divide-y md:hidden">
-            {agendaDays.length === 0 ? (
-              <p className="p-6 text-center text-sm text-muted-foreground">Sin fechas este mes.</p>
-            ) : (
-              agendaDays.map((d) => (
-                <div key={d.date} className="px-2 py-3">
-                  <p className="px-2 pb-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                    {formatDayHeading(d.date)}
-                  </p>
-                  {(byDay.get(d.date) ?? []).map((e) => (
-                    <EventRow key={e.id} event={e} showKind />
-                  ))}
-                </div>
-              ))
-            )}
-          </div>
         </section>
 
-        <aside className="hidden self-start rounded-xl border bg-card shadow-sm md:block xl:sticky xl:top-4">
+        <aside className="self-start rounded-xl border bg-card shadow-sm xl:sticky xl:top-4">
           <div className="border-b px-4 py-3">
             <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
               {selected === today ? "Hoy" : "Día seleccionado"}
@@ -268,7 +251,7 @@ function DayCell({
           ? first.title.replace(/^Predial · /, "Predial ")
           : first.title
         : `${list.length} ${CALENDAR_KIND_LABEL[kind].chip}`;
-    return [{ kind, label, overdue, allPaid }];
+    return [{ kind, label, overdue, allPaid, count: list.length }];
   });
 
   return (
@@ -278,7 +261,7 @@ function DayCell({
       aria-pressed={isSelected}
       aria-label={`${formatDate(day.date)}: ${events.length} fechas`}
       className={cn(
-        "flex min-h-28 flex-col gap-1 border-b border-r p-1.5 text-left transition-colors [&:nth-child(7n)]:border-r-0",
+        "flex min-h-16 flex-col gap-1 border-b border-r p-1 text-left transition-colors [&:nth-child(7n)]:border-r-0 @2xl:min-h-28 @2xl:p-1.5",
         day.inMonth ? "bg-card hover:bg-muted/40" : "bg-muted/20 text-muted-foreground hover:bg-muted/40",
         isSelected && "bg-primary/5 ring-2 ring-inset ring-primary/40",
       )}
@@ -291,11 +274,39 @@ function DayCell({
       >
         {day.day}
       </span>
+      {/* Narrow card: one dot per type (with the count); wide card: labeled chips. */}
+      {chips.length > 0 ? (
+        <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 px-0.5 @2xl:hidden">
+          {chips.map((c) => (
+            <span
+              key={c.kind}
+              className={cn(
+                "inline-flex items-center gap-0.5 text-[10px] font-medium tabular-nums",
+                c.overdue
+                  ? "text-red-700 dark:text-red-400"
+                  : c.allPaid
+                    ? "text-emerald-700 dark:text-emerald-400"
+                    : "text-muted-foreground",
+              )}
+            >
+              <span
+                className={cn(
+                  "size-2 rounded-full",
+                  KIND_DOT[c.kind],
+                  c.overdue && "ring-2 ring-red-500/70",
+                )}
+                aria-hidden
+              />
+              {c.count > 1 ? c.count : null}
+            </span>
+          ))}
+        </span>
+      ) : null}
       {chips.slice(0, MAX_CHIPS).map((c) => (
         <span
           key={c.kind}
           className={cn(
-            "flex min-w-0 items-center gap-1 rounded px-1 py-0.5 text-[11px] leading-tight",
+            "hidden min-w-0 items-center gap-1 rounded px-1 py-0.5 text-[11px] leading-tight @2xl:flex",
             c.overdue
               ? "bg-red-500/10 text-red-700 dark:text-red-400"
               : c.allPaid
@@ -308,7 +319,9 @@ function DayCell({
         </span>
       ))}
       {chips.length > MAX_CHIPS ? (
-        <span className="px-1 text-[11px] text-muted-foreground">+{chips.length - MAX_CHIPS} más</span>
+        <span className="hidden px-1 text-[11px] text-muted-foreground @2xl:block">
+          +{chips.length - MAX_CHIPS} más
+        </span>
       ) : null}
     </button>
   );
