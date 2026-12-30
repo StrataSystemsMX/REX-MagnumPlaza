@@ -264,7 +264,7 @@ export function PredialesTable({
   function setYearParam(y: string) {
     const params = new URLSearchParams(searchParams.toString());
     params.set("year", y);
-    // Vive como pestaña de /plazas (?tab=prediales): conserva la ruta actual.
+    // Conserva la ruta actual (la tabla se usa en más de una página).
     router.push(`${pathname}?${params.toString()}`);
   }
 

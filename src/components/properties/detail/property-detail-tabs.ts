@@ -38,12 +38,30 @@ export function propertyDetailTabLabel(tab: PropertyDetailTab): string {
   return PROPERTY_DETAIL_TABS.find((t) => t.value === tab)?.label ?? tab;
 }
 
+/**
+ * Secciones que no aplican a este inmueble. Predial solo existe en los
+ * inmuebles que lo pagan: con clave catastral o algún predial registrado
+ * (decisión de Leo, 2026-12-30).
+ */
+export function hiddenPropertyDetailTabs(opts: {
+  canSeeHistory: boolean;
+  hasPredial: boolean;
+}): PropertyDetailTab[] {
+  const hidden: PropertyDetailTab[] = [];
+  if (!opts.hasPredial) hidden.push("predial");
+  if (!opts.canSeeHistory) hidden.push("historial");
+  return hidden;
+}
+
 export function parsePropertyDetailTab(
   value: string | undefined,
-  opts: { canSeeHistory: boolean } = { canSeeHistory: true },
+  opts: { canSeeHistory: boolean; hasPredial: boolean } = {
+    canSeeHistory: true,
+    hasPredial: true,
+  },
 ): PropertyDetailTab {
   const match = PROPERTY_DETAIL_TABS.find((t) => t.value === value);
   if (!match) return "resumen";
-  if (match.value === "historial" && !opts.canSeeHistory) return "resumen";
+  if (hiddenPropertyDetailTabs(opts).includes(match.value)) return "resumen";
   return match.value;
 }

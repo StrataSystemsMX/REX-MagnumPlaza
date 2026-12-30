@@ -140,7 +140,8 @@ export default async function PropertyDetailPage({ params, searchParams }: PageP
   const availableYears = Array.from(new Set([...years, year, currentYear + 1])).sort(
     (a, b) => b - a,
   );
-  const initialTab = parsePropertyDetailTab(tab, { canSeeHistory: seeHistory });
+  const hasPredial = Boolean(detail.property.cadastralKey) || cadastral.length > 0;
+  const initialTab = parsePropertyDetailTab(tab, { canSeeHistory: seeHistory, hasPredial });
   const back = from
     ? { href: `/legal-entity/${from}?year=${year}`, label: "Razón social" }
     : {

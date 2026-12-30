@@ -44,6 +44,7 @@ import {
   PropertyNoticesTab,
 } from "@/components/properties/detail/PropertyPeopleTabs";
 import {
+  hiddenPropertyDetailTabs,
   PROPERTY_DETAIL_GROUPS,
   propertyDetailTabLabel,
   type PropertyDetailTab,
@@ -321,7 +322,10 @@ export function PropertyDetailView(props: Props) {
           active={tab}
           onSelect={changeTab}
           counts={counts}
-          hidden={perms.seeHistory ? [] : ["historial"]}
+          hidden={hiddenPropertyDetailTabs({
+            canSeeHistory: perms.seeHistory,
+            hasPredial: Boolean(property.cadastralKey) || props.cadastral.length > 0,
+          })}
         />
 
         <section aria-label={propertyDetailTabLabel(tab)} className="min-w-0 space-y-6">

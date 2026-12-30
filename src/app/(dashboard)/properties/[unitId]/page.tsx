@@ -5,6 +5,7 @@ import { Badge } from "@/components/ui/badge";
 import { UnitDetailActions } from "@/components/properties/UnitDetailActions";
 import { UnitDetailTabs } from "@/components/properties/UnitDetailTabs";
 import { requireAuth } from "@/server/auth/get-session";
+import { requireInternalRole } from "@/server/auth/permissions";
 import { getLegalEntities } from "@/server/services/properties-queries";
 import { getUnitDetail } from "@/server/services/units-queries";
 import { propertyStatusLabel, unitStatusLabel, unitStatusVariant } from "@/shared/i18n/enums";
@@ -21,7 +22,8 @@ export default async function UnitDetailPage({
   params: Promise<Params>;
 }) {
   const { unitId } = await params;
-  await requireAuth();
+  const { dbUser } = await requireAuth();
+  await requireInternalRole(dbUser.id);
 
   const [unit, legalEntities] = await Promise.all([
     getUnitDetail(unitId),

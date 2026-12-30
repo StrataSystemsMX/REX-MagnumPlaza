@@ -1,9 +1,6 @@
 import { Building, Building2, FileCheck, HomeIcon, PercentIcon, Store } from "lucide-react";
 import { cookies } from "next/headers";
 import { Suspense } from "react";
-import { GuaranteesSection } from "@/components/guarantees/GuaranteesSection";
-import { MaintenancesSection } from "@/components/maintenances/MaintenancesSection";
-import { PredialesSection } from "@/components/prediales/PredialesSection";
 import { InmueblesTable } from "@/components/properties/InmueblesTable";
 import { PlazasTable } from "@/components/properties/PlazasTable";
 import { parsePropertiesTab, PropertiesTabs } from "@/components/properties/PropertiesTabs";
@@ -26,9 +23,9 @@ import {
 export default async function PropiedadesPage({
   searchParams,
 }: {
-  searchParams: Promise<{ tab?: string; year?: string; propertyId?: string }>;
+  searchParams: Promise<{ tab?: string }>;
 }) {
-  const { tab, year, propertyId } = await searchParams;
+  const { tab } = await searchParams;
   const activeTab = parsePropertiesTab(tab);
 
   const { dbUser } = await requireAuth();
@@ -38,25 +35,6 @@ export default async function PropiedadesPage({
   if (await getIsMobileView()) {
     const monthly = await getMonthlyCollectionsByProperty(currentPeriodStart());
     return <MobileProperties properties={monthly.properties} />;
-  }
-
-  // Módulos de los inmuebles que viven como pestañas de Propiedades.
-  if (activeTab === "prediales" || activeTab === "mantenimientos" || activeTab === "fianzas") {
-    return (
-      <div className="space-y-6">
-        <h1 className="text-2xl font-semibold tracking-tight">Propiedades</h1>
-        <Suspense>
-          <PropertiesTabs activeTab={activeTab} />
-        </Suspense>
-        {activeTab === "prediales" ? (
-          <PredialesSection year={year} propertyId={propertyId} />
-        ) : activeTab === "mantenimientos" ? (
-          <MaintenancesSection year={year} />
-        ) : (
-          <GuaranteesSection year={year} />
-        )}
-      </div>
-    );
   }
 
   const cookieStore = await cookies();

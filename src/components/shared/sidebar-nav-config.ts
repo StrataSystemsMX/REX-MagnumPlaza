@@ -39,7 +39,7 @@ export const NAV_GROUPS: ReadonlyArray<NavGroup> = [
       { href: "/plazas",      label: "Propiedades", icon: Building2 },
       { href: "/contracts",   label: "Contratos",   icon: FileText },
       { href: "/collections", label: "Cobranza",    icon: HandCoins },
-      // Prediales, Mantenimientos y Fianzas son pestañas de Propiedades.
+      // Prediales, Mantenimientos y Fianzas se ven dentro de cada inmueble.
       { href: "/promotores",  label: "Promotores",  icon: UserSquare2 },
     ],
   },

@@ -58,6 +58,46 @@ export async function getUnitDetail(unitId: string) {
     take: 3,
   });
 
+  // Fianzas de los contratos de este local y sus mantenimientos (en un inmueble
+  // individual también cuentan los que aplican a todo el inmueble).
+  const unitIsPlaza = unit.property.type === "PLAZA_COMERCIAL";
+  const [guarantees, maintenances] = await Promise.all([
+    prisma.guarantee.findMany({
+      where: { tenantId, contract: { unitId: unit.id } },
+      orderBy: { receivedDate: "desc" },
+      take: 10,
+      select: {
+        id: true,
+        amount: true,
+        status: true,
+        receivedDate: true,
+        returnedDate: true,
+        returnedAmount: true,
+        contract: { select: { id: true, lessee: { select: { legalName: true } } } },
+      },
+    }),
+    prisma.maintenance.findMany({
+      where: {
+        tenantId,
+        OR: unitIsPlaza
+          ? [{ unitId: unit.id }]
+          : [{ unitId: unit.id }, { propertyId: unit.propertyId, unitId: null }],
+      },
+      orderBy: [{ scheduledDate: { sort: "desc", nulls: "last" } }, { createdAt: "desc" }],
+      take: 20,
+      select: {
+        id: true,
+        title: true,
+        type: true,
+        status: true,
+        scheduledDate: true,
+        completedDate: true,
+        cost: true,
+        vendor: true,
+      },
+    }),
+  ]);
+
   // Otros locales de la misma propiedad — para el select "Local padre" del
   // formulario de edición (agrupar locales), igual que en la vista de Plaza.
   const siblings = await prisma.unit.findMany({
@@ -131,6 +171,20 @@ export async function getUnitDetail(unitId: string) {
           },
         }
       : null,
+    guarantees: guarantees.map((g) => ({
+      id: g.id,
+      amount: g.amount.toNumber(),
+      status: g.status,
+      receivedDate: g.receivedDate,
+      returnedDate: g.returnedDate,
+      returnedAmount: g.returnedAmount != null ? g.returnedAmount.toNumber() : null,
+      contractId: g.contract.id,
+      lesseeName: g.contract.lessee.legalName,
+    })),
+    maintenances: maintenances.map((m) => ({
+      ...m,
+      cost: m.cost != null ? m.cost.toNumber() : null,
+    })),
     cadastralPayments: cadastralPayments.map((cp) => ({
       id: cp.id,
       year: cp.year,

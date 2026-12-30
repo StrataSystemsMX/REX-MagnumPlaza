@@ -1,14 +1,11 @@
 import Link from "next/link";
 import { cn } from "@/shared/utils";
 
-// Prediales, Mantenimientos y Fianzas viven aquí desde el 2026-12-26: son de
-// los inmuebles, así que salieron del menú lateral.
+// Prediales, Mantenimientos y Fianzas no son pestañas aquí: se ven al entrar a
+// cada inmueble o local (decisión de Leo, 2026-12-30).
 export const PROPERTIES_TABS = [
   { key: "plazas", label: "Plazas y Locales" },
   { key: "inmuebles", label: "Inmuebles Individuales" },
-  { key: "prediales", label: "Prediales" },
-  { key: "mantenimientos", label: "Mantenimientos" },
-  { key: "fianzas", label: "Fianzas" },
 ] as const;
 
 export type PropertiesTab = (typeof PROPERTIES_TABS)[number]["key"];

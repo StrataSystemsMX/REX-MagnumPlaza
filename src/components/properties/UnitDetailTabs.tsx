@@ -1,12 +1,24 @@
 "use client";
 
 import Link from "next/link";
-import { FileText, Mail, MessageCircle, Phone, Receipt, UserRound } from "lucide-react";
+import {
+  FileText,
+  Mail,
+  MessageCircle,
+  Phone,
+  Receipt,
+  ShieldCheck,
+  UserRound,
+  Wrench,
+} from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   communicationChannelLabel,
   contractStatusLabel,
+  guaranteeStatusLabel,
+  maintenanceStatusLabel,
+  maintenanceTypeLabel,
   contractStatusVariant,
   contractTypeLabel,
   propertyStatusLabel,
@@ -26,6 +38,9 @@ interface Props {
 export function UnitDetailTabs({ unit }: Props) {
   const plaza = isPlaza(unit.property.type);
   const { contract } = unit;
+  // Predial solo en los inmuebles que lo pagan (clave catastral o registros).
+  const hasPredial = Boolean(unit.property.cadastralKey) || unit.cadastralPayments.length > 0;
+  const propertyHref = `/plazas/${unit.property.id}`;
 
   return (
     <Tabs defaultValue="summary" className="w-full">
@@ -34,7 +49,9 @@ export function UnitDetailTabs({ unit }: Props) {
           <TabsTrigger value="summary">Resumen</TabsTrigger>
           <TabsTrigger value="lessee">Inquilino</TabsTrigger>
           <TabsTrigger value="contract">Contrato</TabsTrigger>
-          <TabsTrigger value="cadastral">Predial</TabsTrigger>
+          <TabsTrigger value="guarantee">Fianza</TabsTrigger>
+          <TabsTrigger value="maintenance">Mantenimiento</TabsTrigger>
+          {hasPredial ? <TabsTrigger value="cadastral">Predial</TabsTrigger> : null}
         </TabsList>
       </div>
 
@@ -229,47 +246,169 @@ export function UnitDetailTabs({ unit }: Props) {
         )}
       </TabsContent>
 
-      <TabsContent value="cadastral" className="mt-4">
-        {unit.cadastralPayments.length > 0 ? (
-          <div className="max-w-md space-y-2 rounded-lg border bg-card p-5">
-            {unit.cadastralPayments.map((cp) => (
+      <TabsContent value="guarantee" className="mt-4">
+        {unit.guarantees.length > 0 ? (
+          <div className="max-w-2xl space-y-1 rounded-lg border bg-card p-5">
+            {unit.guarantees.map((g) => (
               <div
-                key={cp.id}
-                className="flex items-center justify-between border-b py-2 text-sm last:border-b-0"
+                key={g.id}
+                className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-b py-2 text-sm last:border-b-0"
               >
-                <span className="font-medium">{cp.year}</span>
-                <span className="tabular-nums">
-                  {cp.totalAmount !== null ? formatMXN(cp.totalAmount) : "—"}
-                </span>
-                <Badge variant={cp.isPaid ? "secondary" : "destructive"}>
-                  {cp.isPaid ? "Pagado" : "Pendiente"}
-                </Badge>
+                <div className="min-w-0">
+                  <Link href={`/contracts/${g.contractId}`} className="font-medium hover:underline">
+                    {g.lesseeName}
+                  </Link>
+                  <p className="text-xs text-muted-foreground">
+                    Recibido {formatDate(g.receivedDate)}
+                    {g.returnedDate ? ` · devuelto ${formatDate(g.returnedDate)}` : ""}
+                    {g.returnedAmount !== null ? ` (${formatMXN(g.returnedAmount)})` : ""}
+                  </p>
+                </div>
+                <div className="flex items-center gap-3">
+                  <span className="font-medium tabular-nums">{formatMXN(g.amount)}</span>
+                  <Badge variant={g.status === "HELD" ? "secondary" : "outline"}>
+                    {guaranteeStatusLabel(g.status)}
+                  </Badge>
+                </div>
               </div>
             ))}
-            <Link
-              href={`/plazas/${unit.property.id}?tab=predial`}
-              className="inline-flex items-center gap-1.5 pt-2 text-sm font-medium hover:underline"
-            >
-              <Receipt className="size-4" />
-              Ver historial completo de predial
-            </Link>
+            <PropertyLink href={`${propertyHref}?tab=fianzas`} icon={<ShieldCheck className="size-4" />}>
+              Registrar o devolver en la ficha del inmueble
+            </PropertyLink>
           </div>
         ) : (
           <EmptyState
-            icon={<Receipt className="size-8" />}
-            message="Sin registros de predial para esta propiedad."
+            icon={<ShieldCheck className="size-8" />}
+            message={
+              contract
+                ? "El contrato vigente no tiene depósito en garantía registrado."
+                : "Sin depósitos en garantía para este local."
+            }
             action={
               <Link
-                href={`/plazas/${unit.property.id}?tab=predial`}
+                href={`${propertyHref}?tab=fianzas`}
                 className="text-sm font-medium text-primary hover:underline"
               >
-                Ir al predial del inmueble →
+                Registrar en la ficha del inmueble →
               </Link>
             }
           />
         )}
       </TabsContent>
+
+      <TabsContent value="maintenance" className="mt-4">
+        {unit.maintenances.length > 0 ? (
+          <div className="max-w-3xl space-y-1 rounded-lg border bg-card p-5">
+            {unit.maintenances.map((m) => (
+              <div
+                key={m.id}
+                className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-b py-2 text-sm last:border-b-0"
+              >
+                <div className="min-w-0">
+                  <p className="truncate font-medium">{m.title}</p>
+                  <p className="text-xs text-muted-foreground">
+                    {maintenanceTypeLabel(m.type)}
+                    {m.scheduledDate ? ` · programado ${formatDate(m.scheduledDate)}` : ""}
+                    {m.completedDate ? ` · terminado ${formatDate(m.completedDate)}` : ""}
+                    {m.vendor ? ` · ${m.vendor}` : ""}
+                  </p>
+                </div>
+                <div className="flex items-center gap-3">
+                  <span className="tabular-nums">{m.cost !== null ? formatMXN(m.cost) : "—"}</span>
+                  <Badge
+                    variant={
+                      m.status === "OVERDUE"
+                        ? "destructive"
+                        : m.status === "COMPLETED"
+                          ? "secondary"
+                          : "outline"
+                    }
+                  >
+                    {maintenanceStatusLabel(m.status)}
+                  </Badge>
+                </div>
+              </div>
+            ))}
+            <PropertyLink href={`${propertyHref}?tab=mantenimiento`} icon={<Wrench className="size-4" />}>
+              Registrar o editar en la ficha del inmueble
+            </PropertyLink>
+          </div>
+        ) : (
+          <EmptyState
+            icon={<Wrench className="size-8" />}
+            message="Sin mantenimientos registrados para este local."
+            action={
+              <Link
+                href={`${propertyHref}?tab=mantenimiento`}
+                className="text-sm font-medium text-primary hover:underline"
+              >
+                Registrar en la ficha del inmueble →
+              </Link>
+            }
+          />
+        )}
+      </TabsContent>
+
+      {hasPredial ? (
+        <TabsContent value="cadastral" className="mt-4">
+          {unit.cadastralPayments.length > 0 ? (
+            <div className="max-w-md space-y-2 rounded-lg border bg-card p-5">
+              {unit.cadastralPayments.map((cp) => (
+                <div
+                  key={cp.id}
+                  className="flex items-center justify-between border-b py-2 text-sm last:border-b-0"
+                >
+                  <span className="font-medium">{cp.year}</span>
+                  <span className="tabular-nums">
+                    {cp.totalAmount !== null ? formatMXN(cp.totalAmount) : "—"}
+                  </span>
+                  <Badge variant={cp.isPaid ? "secondary" : "destructive"}>
+                    {cp.isPaid ? "Pagado" : "Pendiente"}
+                  </Badge>
+                </div>
+              ))}
+              <Link
+                href={`/plazas/${unit.property.id}?tab=predial`}
+                className="inline-flex items-center gap-1.5 pt-2 text-sm font-medium hover:underline"
+              >
+                <Receipt className="size-4" />
+                Ver historial completo de predial
+              </Link>
+            </div>
+          ) : (
+            <EmptyState
+              icon={<Receipt className="size-8" />}
+              message="Sin registros de predial para esta propiedad."
+              action={
+                <Link
+                  href={`/plazas/${unit.property.id}?tab=predial`}
+                  className="text-sm font-medium text-primary hover:underline"
+                >
+                  Ir al predial del inmueble →
+                </Link>
+              }
+            />
+          )}
+        </TabsContent>
+      ) : null}
     </Tabs>
+  );
+}
+
+function PropertyLink({
+  href,
+  icon,
+  children,
+}: {
+  href: string;
+  icon: React.ReactNode;
+  children: React.ReactNode;
+}) {
+  return (
+    <Link href={href} className="inline-flex items-center gap-1.5 pt-2 text-sm font-medium hover:underline">
+      {icon}
+      {children}
+    </Link>
   );
 }
 
